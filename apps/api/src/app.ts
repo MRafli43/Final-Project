@@ -2,6 +2,8 @@ import { zValidator } from '@hono/zod-validator'
 import { Hono } from 'hono'
 import { logger as requestLogger } from 'hono/logger'
 import { z } from 'zod'
+import { chat } from './routes/chat.js'
+import { mcp } from './routes/mcp.js'
 
 export const app = new Hono()
 
@@ -11,6 +13,8 @@ app.use(
 )
 
 app.get('/api/health', (c) => c.json({ status: 'ok' }))
+app.route('/api/chat', chat)
+app.all('/mcp', mcp)
 
 app.get(
   '/api/hello',

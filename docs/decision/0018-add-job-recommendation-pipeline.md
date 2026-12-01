@@ -1,6 +1,11 @@
 # 0018: Add an evidence-based job recommendation pipeline
 
-Status: accepted
+Status: superseeded
+
+Replaced by [0041](0041-compare-top-three-candidates-in-parallel.md) for the
+candidate count, sequential comparison, and ID tie-break. The scoring weights,
+requirement-coverage rules, error redaction, and adapter contract below remain in
+effect.
 
 ## Context
 
@@ -16,7 +21,7 @@ introducing a database or RAG implementation.
   step({ id, run }), and run({ input, abortSignal }).
 - Validate bounded input and structure evidence verbatim with stable per-input
   IDs. Empty target roles become undefined; adapters select from experience/skills.
-- Retrieve at most 20 candidates. Reject empty requirement sets and duplicate
+- Retrieve and assess at most five candidates with sequential model calls. Reject empty requirement sets and duplicate
   requirement IDs; fail closed on malformed adapter responses or duplicate jobs.
 - Compare requirements using structured completion on the existing model. Require
   complete requirement coverage and existing evidence references. No model scores.
@@ -26,8 +31,15 @@ introducing a database or RAG implementation.
   quoted evidence, explanations, learning suggestions, and rejected-job reasons.
 - Provide an explicitly selected fictional adapter for local testing, never a
   fallback. All included jobs are marked fictional in metadata and titles.
+- Fictional retrieval uses NFKC/lowercase whole Unicode letter/number tokens,
+  excluding single-character terms and common English/Indonesian stopwords.
+  Use a nonblank target role exclusively, otherwise experience/skill evidence.
+  Rank by distinct matching terms, breaking ties by job ID; return none without
+  meaningful overlap. This lexical fixture is not semantic production retrieval.
 - Apply cancellation and a 60-second deadline, disable model retries, and redact
   underlying failures rather than returning potentially sensitive adapter errors.
+- Report timeout, cancellation, adapter failure, invalid model output, and model
+  request failure separately using fixed messages without payloads or credentials.
 
 ## Consequences
 
@@ -45,3 +57,9 @@ introducing a database or RAG implementation.
 Replaces [0017](0017-remove-agent-tools-and-product-prompt.md)'s empty-tools choice
 only; model configuration and remaining simplified architecture are unchanged.
 No live model calls are needed for typecheck.
+
+Manual local smoke execution is available through root `pnpm test:recommend`,
+using tsx with root .env and scripts/test-recommend-jobs.mts (explicit ES module). It directly calls the
+tool with the fictional adapter and supplied sample profile, prints formatted
+JSON, and uses the real configured model (potential API charges). It is not part
+of automated checks or a model-quality evaluation; only run explicitly.

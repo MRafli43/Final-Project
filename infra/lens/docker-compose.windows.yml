@@ -1,0 +1,7 @@
+services:
+  monitor:
+    volumes: !reset
+      - type: bind
+        source: /proc
+        target: /host/proc
+        read_only: true

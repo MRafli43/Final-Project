@@ -7,16 +7,25 @@
     ".": "./src/index.ts"
   },
   "scripts": {
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "drizzle-kit migrate",
     "build": "tsc -p tsconfig.json --noEmit",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
     "@anvia/core": "1.23.0",
+    "@anvia/lens": "1.3.2",
     "@anvia/openai": "1.4.1",
+    "@anvia/qdrant": "1.3.0",
     "@tavily/core": "1.1.0",
+    "better-sqlite3": "^13.2.0",
+    "drizzle-orm": "^0.45.4",
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@types/node": "^26.6.10"
+    "@anvia/studio": "1.5.2",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^26.6.10",
+    "drizzle-kit": "^0.31.11"
   }
 }
