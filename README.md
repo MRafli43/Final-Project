@@ -108,6 +108,8 @@ Never put credentials in `VITE_*` variables or import agents into frontend code.
 `https://gateway.devscale.id/v1`; `MODEL_ID` defaults to `deepseek-v4.1-flash`.
 Explicit empty overrides are invalid. Initialization is lazy and uses Chat
 Completions. Lint, typecheck, and build make no model calls.
+`RECOMMEND_DEBUG=true` adds a per-job `debugTrace` to recommendation responses
+for local diagnostics; leave it unset or false for the normal payload.
 
 ```text
 packages/agents/

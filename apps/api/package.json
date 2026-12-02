@@ -17,6 +17,7 @@
     "@modelcontextprotocol/sdk": "1.32.2",
     "apify-client": "^2.26.0",
     "hono": "^4.13.22",
+    "unpdf": "2.2.3",
     "zod": "^4.6.7"
   },
   "devDependencies": {

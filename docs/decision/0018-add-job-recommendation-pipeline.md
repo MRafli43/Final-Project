@@ -7,6 +7,11 @@ candidate count, sequential comparison, and ID tie-break. The scoring weights,
 requirement-coverage rules, error redaction, and adapter contract below remain in
 effect.
 
+The displayed-score clause is revised by
+[0071](0071-let-the-comparison-model-decide-the-displayed-score.md): the
+comparison model now returns the 0-100 display score, while the weighted formula
+described here is retained as `computedScore`.
+
 ## Context
 
 The bare streaming agent needs job recommendations from injected data, without

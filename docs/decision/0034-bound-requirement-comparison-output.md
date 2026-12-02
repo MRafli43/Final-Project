@@ -37,5 +37,7 @@ empty suggestions.
 ## Notes
 
 Related: [0018](0018-add-job-recommendation-pipeline.md),
-[0033](0033-report-recommendation-failures-by-stage.md). No model call was made
-while implementing this record.
+[0033](0033-report-recommendation-failures-by-stage.md). Record 0065 adds
+`shortLabel`, `kind`, and a per-job `verdict` to the comparison output; record
+0066 adds a verified `evidenceQuote`. The prompt-only terseness policy above
+still applies. No model call was made while implementing this record.

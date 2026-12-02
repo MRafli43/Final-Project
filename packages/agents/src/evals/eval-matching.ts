@@ -99,6 +99,8 @@ type MatchingJob = {
   company: string
   fictional: boolean
   score: number
+  computedScore: number
+  scoreFallback: boolean
   weightedPoints: number
   totalWeights: number
   assessments: MatchingAssessment[]
@@ -124,7 +126,9 @@ type PipelineJob = RecommendationJob & {
   assessments: PipelineAssessment[]
   weightedPoints: number
   totalWeights: number
+  computedScore: number
   score: number
+  scoreFallback: boolean
 }
 
 type PipelineOutput = {
@@ -175,6 +179,8 @@ async function runMatching(
     company: job.company,
     fictional: job.fictional,
     score: job.score,
+    computedScore: job.computedScore,
+    scoreFallback: job.scoreFallback,
     weightedPoints: job.weightedPoints,
     totalWeights: job.totalWeights,
     assessments: job.assessments.map((assessment) => ({
@@ -193,7 +199,7 @@ async function runMatching(
     ...jobs.map(
       (job) =>
         `${job.title} at ${job.company}: score ${job.score.toFixed(1)} ` +
-        `(${job.weightedPoints}/${job.totalWeights}); ` +
+        `(computed ${job.computedScore.toFixed(1)}; ${job.weightedPoints}/${job.totalWeights}); ` +
         job.assessments
           .map(
             (assessment) =>
@@ -270,7 +276,7 @@ function containsExpected<const Name extends string>(name: Name) {
   })
 }
 
-/** Deterministic check that every score is recomputable from its assessments. */
+/** Deterministic check that every computed score is recomputable from its assessments. */
 const scoreConsistency = predicate<MatchingInput, MatchingOutput, string, 'score_consistency'>(
   'score_consistency',
   ({ output }) => {
@@ -279,10 +285,10 @@ const scoreConsistency = predicate<MatchingInput, MatchingOutput, string, 'score
         return { pass: false, comment: `${job.id} has no requirement weight` }
       }
       const expectedScore = (job.weightedPoints / job.totalWeights) * 100
-      if (Math.abs(expectedScore - job.score) > 1e-9) {
+      if (Math.abs(expectedScore - job.computedScore) > 1e-9) {
         return {
           pass: false,
-          comment: `${job.id} score ${job.score} does not equal ${expectedScore}`,
+          comment: `${job.id} computedScore ${job.computedScore} does not equal ${expectedScore}`,
         }
       }
       const expectedWeight = job.assessments.reduce(
@@ -335,7 +341,7 @@ const expectedStatus = predicate<
   return { pass: true, comment: `Found ${input.expectedStatus} with the expected citations.` }
 })
 
-/** Deterministic check that required weight beats optional weight in the ranking. */
+/** Deterministic check that required weight beats optional weight in the computed ranking. */
 const expectedRanking = predicate<MatchingInput, MatchingOutput, string, 'expected_ranking'>(
   'expected_ranking',
   ({ case: testCase, output }) => {
@@ -349,14 +355,14 @@ const expectedRanking = predicate<MatchingInput, MatchingOutput, string, 'expect
         comment: `Expected both ${input.expectedWinnerId} and ${input.expectedLoserId}`,
       }
     }
-    return winner.score > loser.score
+    return winner.computedScore > loser.computedScore
       ? {
           pass: true,
-          comment: `${winner.id} (${winner.score}) ranks above ${loser.id} (${loser.score})`,
+          comment: `${winner.id} (${winner.computedScore}) ranks above ${loser.id} (${loser.computedScore})`,
         }
       : {
           pass: false,
-          comment: `${winner.id} (${winner.score}) does not rank above ${loser.id} (${loser.score})`,
+          comment: `${winner.id} (${winner.computedScore}) does not rank above ${loser.id} (${loser.computedScore})`,
         }
   },
 )
@@ -481,7 +487,7 @@ const cases: Array<EvalCase<MatchingInput, string>> = [
       jobKeys: ['api', 'ui', 'data'],
     },
     expected:
-      'Every reported score equals weightedPoints divided by totalWeights times 100, and required requirements carry weight 2 while optional requirements carry weight 1.',
+      'Every computedScore equals weightedPoints divided by totalWeights times 100, and required requirements carry weight 2 while optional requirements carry weight 1.',
     metadata: { requiredPattern: 'score' },
   },
 ]
@@ -489,7 +495,7 @@ const cases: Array<EvalCase<MatchingInput, string>> = [
 const metrics = [
   gEvals(
     'matching_quality',
-    'Judge whether the response uses explicit profile evidence for match, partial, and missing_evidence statuses and whether the scores follow the required/optional weighting.',
+    'Judge whether the response uses explicit profile evidence for match, partial, and missing_evidence statuses, whether the computedScore follows the required/optional weighting, and whether the displayed score is explained.',
   ),
   relevancy,
   containsExpected('contains_expected_status'),

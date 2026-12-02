@@ -3,7 +3,9 @@ import { Hono } from 'hono'
 import { logger as requestLogger } from 'hono/logger'
 import { z } from 'zod'
 import { chat } from './routes/chat.js'
+import { cvRecommend } from './routes/cv-recommend.js'
 import { mcp } from './routes/mcp.js'
+import { recommend } from './routes/recommend.js'
 
 export const app = new Hono()
 
@@ -14,6 +16,8 @@ app.use(
 
 app.get('/api/health', (c) => c.json({ status: 'ok' }))
 app.route('/api/chat', chat)
+app.route('/api/recommend', recommend)
+app.route('/api/cv-recommend', cvRecommend)
 app.all('/mcp', mcp)
 
 app.get(

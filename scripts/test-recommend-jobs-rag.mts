@@ -10,8 +10,9 @@ import {
 
 /**
  * Output shape produced by the recommendation pipeline: requirement assessments
- * plus the evidence-fit score. `score` is the existing weighted job-fit
- * percentage, unrelated to semantic retrieval similarity.
+ * plus the display score and its weighted computed score. `score` is the
+ * model-decided percentage; `computedScore` is the weighted job-fit percentage
+ * retained for debugging and evals. Neither is semantic retrieval similarity.
  */
 type Assessment = {
   status: 'match' | 'partial' | 'missing_evidence'
@@ -23,7 +24,14 @@ type Assessment = {
 
 type RecommendationOutput = {
   notice: string
-  jobs: { title: string; company: string; score: number; assessments: Assessment[] }[]
+  jobs: {
+    title: string
+    company: string
+    score: number
+    computedScore: number
+    scoreFallback: boolean
+    assessments: Assessment[]
+  }[]
   rejectedJobs: { id: string; reason: string }[]
 }
 

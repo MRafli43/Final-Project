@@ -116,6 +116,24 @@ Related records, replacement links, or deprecation rationale.
 - [0057: Evaluate retrieval, matching, grounding, and tool use with standalone Anvia evals](decision/0057-standalone-anvia-quality-evals.md) - `accepted`
 - [0058: Send agent traces to Lens with a pinned optional SDK](decision/0058-add-lens-tracing-to-agents.md) - `accepted`
 - [0059: Expose read-only jobs over MCP from the API](decision/0059-expose-read-only-jobs-over-mcp.md) - `accepted`
+- [0060: Expose job recommendations through an API route](decision/0060-expose-job-recommendations-through-an-api-route.md) - `accepted`
+- [0061: Accept CV PDFs through a multipart recommendation endpoint](decision/0061-accept-cv-pdfs-through-a-multipart-endpoint.md) - `accepted`
+- [0062: Log safe stage diagnostics for CV recommendations](decision/0062-log-safe-stage-diagnostics-for-cv-recommendations.md) - `accepted`
+- [0063: Cap the retrieval query while keeping the full comparison profile](decision/0063-cap-the-retrieval-query-while-keeping-the-full-comparison-profile.md) - `accepted`
+- [0064: Derive concise recommendation card sections in the platform client](decision/0064-derive-concise-recommendation-card-sections-in-the-platform-client.md) - `superseeded`
+- [0065: Add compact assessment labels and a per-job verdict to recommendation comparisons](decision/0065-add-compact-assessment-labels-and-per-job-verdicts.md) - `accepted`
+- [0066: Verify evidence quotes before trusting a requirement match](decision/0066-verify-evidence-quotes-before-trusting-a-match.md) - `accepted`
+- [0067: Add one skills-only explanation call per recommendation result set](decision/0067-add-one-skills-only-explanation-call-per-result-set.md) - `accepted`
+- [0068: Compare only classified skill requirements](decision/0068-compare-only-classified-skill-requirements.md) - `accepted`
+- [0069: Render compact job cards from explainer fields](decision/0069-render-compact-job-cards-from-explainer-fields.md) - `accepted`
+- [0070: Screen candidate field relevance before comparison](decision/0070-screen-candidate-field-relevance-before-comparison.md) - `accepted`
+- [0071: Let the comparison model decide the displayed job-fit score](decision/0071-let-the-comparison-model-decide-the-displayed-score.md) - `accepted`
+- [0072: Drop jobs below a minimum displayed score](decision/0072-drop-jobs-below-a-minimum-displayed-score.md) - `accepted`
+- [0073: Refine job card order, salary, and the single notice](decision/0073-refine-job-card-order-salary-and-notice.md) - `accepted`
+- [0074: Drop non-skill requirements and guard against personality leaks](decision/0074-drop-non-skill-requirements-and-guard-personality-leaks.md) - `accepted`
+- [0075: Cap the score and generate the verdict from filtered skill lists](decision/0075-cap-the-score-and-generate-the-verdict-from-filtered-skill-lists.md) - `accepted`
+- [0076: Show the score cap reason on the job card](decision/0076-show-the-score-cap-reason-on-the-job-card.md) - `accepted`
+- [0077: Add an opt-in per-job recommendation debug trace](decision/0077-add-an-opt-in-per-job-recommendation-debug-trace.md) - `accepted`
 
 ## Product records
 
@@ -141,3 +159,4 @@ Supporting context, constraints, and open questions.
 ### Index
 
 - [0001: Product scope](product/0001-product-scope.md)
+- [0002: Home page recommends jobs from an uploaded CV](product/0002-home-job-recommender.md)

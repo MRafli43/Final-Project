@@ -10,18 +10,31 @@ import {
 import { searchJobs } from './search-jobs.js'
 
 /**
- * Upper bound for the semantic search query. A longer profile is rejected rather
- * than silently trimmed, so retrieval is never quietly based on partial evidence.
+ * Upper bound for the semantic search query. The full profile is still kept for
+ * requirement comparison; only retrieval uses this shorter query.
  */
-const maxQueryCharacters = 2_000
+const maxQueryCharacters = 1_200
 
 const userIdSchema = z.string().trim().min(1)
+
+type SearchQuery = {
+  query: string
+  queryCharsUsed: number
+  queryCharsOriginal: number
+}
 
 type CandidateJob = {
   id: string
   title: string
   company: string | null
   advertiserName: string | null
+  source: string
+  url: string
+  descriptionText: string | null
+  location: string | null
+  salaryMin: number | null
+  salaryMax: number | null
+  salaryCurrency: string | null
   expiresAt: string | null
 }
 
@@ -42,16 +55,67 @@ export type DatabaseJobDataAdapter = JobDataAdapter & {
   readonly retrievalScores: ReadonlyMap<string, number>
 }
 
-/** Combine the target role and every supplied evidence fact into one query. */
-function buildSearchQuery(targetRole: string | undefined, evidence: readonly string[]): string {
-  const role = targetRole?.trim()
-  const facts = evidence.map((value) => value.trim()).filter((value) => value.length > 0)
-  const parts = role ? [role, ...facts] : facts
-  const query = parts.join('. ')
-  if (query.length > maxQueryCharacters) {
-    throw new Error(`Job search query exceeds ${maxQueryCharacters} characters`)
+/** Cut at a whole word; an oversized single word contributes nothing. */
+function truncateAtWordBoundary(value: string, limit: number): string {
+  if (value.length <= limit) return value
+
+  const nextCodeUnit = value.charCodeAt(limit)
+  const isLowSurrogate = nextCodeUnit >= 0xdc00 && nextCodeUnit <= 0xdfff
+  const next = value.slice(limit, limit + 2)
+  if (!isLowSurrogate && !/^[\p{L}\p{N}_]/u.test(next)) {
+    return value.slice(0, limit).trimEnd()
   }
-  return query
+
+  const head = value.slice(0, limit)
+  const boundary = head.search(/\s+\S*$/u)
+  return boundary === -1 ? '' : head.slice(0, boundary).trimEnd()
+}
+
+/**
+ * Build the retrieval query within the embedding budget. Priority is the target
+ * role, then the first experience description, then additional skills; any
+ * remaining evidence fills the rest. The untruncated profile is never mutated.
+ */
+export function buildSearchQuery(
+  targetRole: string | undefined,
+  evidence: readonly string[],
+  additionalSkills: readonly string[] = [],
+): SearchQuery {
+  const role = targetRole?.trim() ?? ''
+  const facts = evidence.map((value) => value.trim()).filter((value) => value.length > 0)
+  const skills = additionalSkills.map((value) => value.trim()).filter((value) => value.length > 0)
+  const firstDescription = facts[0] ?? ''
+  const skillSet = new Set(skills)
+  const remaining = facts.slice(1).filter((fact) => !skillSet.has(fact))
+
+  const seen = new Set<string>()
+  const ordered = [role, firstDescription, ...skills, ...remaining].filter((part) => {
+    if (part.length === 0 || seen.has(part)) return false
+    seen.add(part)
+    return true
+  })
+  const originalQuery = ordered.join('. ')
+  const query = truncateAtWordBoundary(originalQuery, maxQueryCharacters)
+
+  return { query, queryCharsUsed: query.length, queryCharsOriginal: originalQuery.length }
+}
+
+/** Attach numeric query diagnostics without changing the error or its message. */
+function attachQueryStats(error: unknown, stats: SearchQuery): unknown {
+  if (typeof error !== 'object' || error === null) return error
+  try {
+    Object.defineProperties(error, {
+      queryCharsUsed: { value: stats.queryCharsUsed, enumerable: false, configurable: true },
+      queryCharsOriginal: {
+        value: stats.queryCharsOriginal,
+        enumerable: false,
+        configurable: true,
+      },
+    })
+  } catch {
+    // A frozen error still surfaces; only the extra numbers are lost.
+  }
+  return error
 }
 
 /** Missing expiry means unknown; an unreadable value is treated as expired. */
@@ -78,6 +142,13 @@ function loadJobsInRetrievalOrder(
       title: jobs.title,
       company: jobs.companyName,
       advertiserName: jobs.advertiserName,
+      source: jobs.source,
+      url: jobs.url,
+      descriptionText: jobs.descriptionText,
+      location: jobs.location,
+      salaryMin: jobs.salaryMin,
+      salaryMax: jobs.salaryMax,
+      salaryCurrency: jobs.salaryCurrency,
       expiresAt: jobs.expiresAt,
     })
     .from(jobs)
@@ -116,6 +187,13 @@ function loadJobsInRetrievalOrder(
       title: job.title,
       company: job.company ?? job.advertiserName ?? 'Unknown company',
       fictional: false,
+      source: job.source,
+      url: job.url,
+      descriptionText: job.descriptionText ?? undefined,
+      location: job.location?.trim() || undefined,
+      salaryMin: job.salaryMin ?? undefined,
+      salaryMax: job.salaryMax ?? undefined,
+      salaryCurrency: job.salaryCurrency?.trim() || undefined,
       requirements: requirements.map((requirement) => ({
         id: requirement.id,
         text: requirement.text,
@@ -133,6 +211,7 @@ function loadJobsInRetrievalOrder(
  */
 export function createDatabaseJobDataAdapter(
   db: ReturnType<typeof getDb> = getDb(),
+  searchJobsForQuery: typeof searchJobs = searchJobs,
 ): DatabaseJobDataAdapter {
   if ('window' in globalThis) throw new Error('Job data adapter is server-only')
   let retrievalScores: ReadonlyMap<string, number> = new Map()
@@ -141,7 +220,7 @@ export function createDatabaseJobDataAdapter(
     get retrievalScores() {
       return retrievalScores
     },
-    async findCandidates({ userId, targetRole, evidence, limit, abortSignal }) {
+    async findCandidates({ userId, targetRole, evidence, additionalSkills, limit, abortSignal }) {
       // Request validation and query building belong to the retrieval phase.
       const request = await tagRecommendationStage(
         'retrieval',
@@ -149,22 +228,26 @@ export function createDatabaseJobDataAdapter(
         () => {
           userIdSchema.parse(userId)
           const requestedLimit = z.number().int().positive().parse(limit)
-          const query = buildSearchQuery(
+          const search = buildSearchQuery(
             targetRole,
             evidence.map((item) => item.text),
+            additionalSkills,
           )
-          return { requestedLimit, query }
+          return { requestedLimit, ...search }
         },
       )
       abortSignal.throwIfAborted()
       if (request.query.length === 0) return []
 
       // `searchJobs` returns internal SQLite job ids, so results join directly.
-      const matches = await tagRecommendationStage(
-        'retrieval',
-        'Semantic job retrieval failed',
-        () => searchJobs(request.query, request.requestedLimit),
-      )
+      let matches: Awaited<ReturnType<typeof searchJobs>>
+      try {
+        matches = await tagRecommendationStage('retrieval', 'Semantic job retrieval failed', () =>
+          searchJobsForQuery(request.query, request.requestedLimit),
+        )
+      } catch (error) {
+        throw attachQueryStats(error, request)
+      }
       abortSignal.throwIfAborted()
 
       const scores = new Map<string, number>()
