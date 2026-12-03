@@ -17,6 +17,12 @@ than scanned images, followed by the server's message when one is present. A 504
 response tells the visitor that the request took too long and to try again. Other
 failures show one fixed, safe message instead of raw JSON or server details.
 
+A successful result lists up to five recommended jobs, highest score first. The
+pipeline still assesses at most five eligible jobs, so the fifth assessed job is
+no longer cut from the response. Fewer than five jobs are shown when fewer pass
+the relevance, level, and score filters; slots are never filled with a job that
+did not qualify.
+
 Each recommended job shows its title, then one metadata line with the company,
 the source, the location, and the salary when the response supplies those
 fields. Location is shown only when it was actually stored; a missing or blank
@@ -29,22 +35,21 @@ currency. A "Lihat lowongan asli" link follows when the job has an
 HTTP(S) URL; it opens in a new tab with `rel="noopener noreferrer"`. The job-fit
 score is a horizontal filled bar plus a one-decimal label such as "88.0% cocok",
 with the caption "estimasi berbasis bukti, bukan jaminan"; the bar is visually
-clamped to 0-100. The score is required-skill coverage: each required skill
-counts 1 when matched, 0.5 when only partially evidenced, and 0 when missing,
-divided by the number of required skills. Optional skills never lower the score.
-When a job has no required skills, every assessable skill counts. There is no
-separate model score or cap. The job's verdict appears once directly below the
-score; it is generated from the displayed strengths and gaps, so it can name only
-skills the card shows.
-"Yang sudah sesuai" lists at most four skill labels from the response's
-`strengths`; when it is empty the card shows "Belum ada skill yang cocok
-terlihat di CV-mu." If more than four matched skills exist, the card appends
-"+N skill lain juga sesuai." "Perlu dipelajari" lists at most three `gaps`
-skills in bold, followed by "Pelajari {skill} atau tambahkan pengalaman {skill}
-di CV kamu.", and the section is hidden when there are no gaps. If more than
-three gaps exist, the card appends "+N skill lain perlu dipelajari." An optional
-skill with partial evidence appears in `gaps` instead of
-being dropped. A "Syarat lain di lowongan ini" toggle appears only when
+clamped to 0-100. The score is the assessment model's hard-skill fit, bounded to
+0-100 by the server and lowered below 100 when a claimed required match is
+rejected. Optional and soft skills never lower the score. The job's verdict
+appears once directly below the score; the same assessment writes it, and if any
+item is rejected the server rebuilds it from the validated displayed lists.
+"Yang sudah sesuai" renders the validated hard and soft match lists, hard skills
+first and then soft skills, capped at four total; when both groups exist they are
+labelled "Hard skill" and "Soft skill". When the section is empty the card shows
+"Belum ada skill yang cocok terlihat di CV-mu." If more than four matched skills
+exist, the card appends "+N skill lain juga sesuai." "Perlu dipelajari" renders
+the validated hard and soft gap lists, hard first, capped at three total, with
+the same group labels; each item is followed by "Pelajari {skill} atau tambahkan
+pengalaman {skill} di CV kamu.", and the section is hidden when there are no
+gaps. If more than three gaps exist, the card appends "+N skill lain perlu
+dipelajari." A "Syarat lain di lowongan ini" toggle appears only when
 `experienceNotes` is present and reveals those notes; it is collapsed by
 default. The card does not render assessments, statuses, evidence, explanations,
 or raw requirement text. The response notice appears once above the results
@@ -52,9 +57,10 @@ list, not inside a card or the "Syarat lain" expander. Its text is "Skor ini
 perkiraan berdasarkan bukti di CV-mu, bukan jaminan lolos. Data lowongan berasal
 dari sumber yang tersimpan dan bisa sudah tidak aktif atau berubah." When the
 upload exceeds the server's text cap, one notice explains that only the first
-part of the CV was used. When no job survives scoring, the page shows "Belum ada
-lowongan yang cukup cocok dengan CV-mu. Coba lengkapi skill atau ubah posisi
-yang dicari." instead of the generic empty state.
+part of the CV was used. When the result contains no jobs, the page shows exactly
+"Belum ada lowongan yang cukup relevan dengan profil dan level pilihanmu di
+database saat ini." It never asks the visitor to upload another CV or to provide a
+target role.
 
 ## Notes
 
@@ -64,38 +70,45 @@ yang dicari." instead of the generic empty state.
 - The browser never extracts, stores, or displays CV text. The API returns only
   recommendations, `truncated`, and `cvChars`; the page does not render `cvChars`.
 - The page renders the tool result directly and never recalculates the score. The
-  two summary sections read `strengths` and `gaps` from the response; the
-  expandable line shows only `experienceNotes`.
-- The displayed `score` is deterministic required-skill coverage derived from the
-  validated assessment. It is not a model judgment, and there is no separate
-  weighted or fallback score. When a job has no required skills, all assessable
-  skills count; optional skills never lower the score.
+  two summary sections read `hardSkillMatch`, `softSkillMatch`, `hardSkillGap`,
+  and `softSkillGap` from the response, and fall back to the flat `strengths` and
+  `gaps` only for an older payload. The expandable line shows only
+  `experienceNotes`.
+- The displayed `score` comes from the one validated per-job assessment. The
+  server bounds it to 0-100 and lowers it below 100 after a rejected required
+  match; there is no separate weighted or fallback score. Soft skills, optional
+  skills, and excluded criteria never lower it.
 - Jobs with a final `score` below 25 are not rendered. They are counted in the
   rejected-jobs line and reported with the reason `score below threshold`. When
   every scored job falls below the threshold, the response has an empty `jobs`
-  array and `noConfidentMatch: true`, and the page shows the dedicated
-  no-confident-match message instead of the generic empty state.
+  array and `noConfidentMatch: true`. Any empty `jobs` array shows the single
+  empty-state message; the field remains in the payload for compatibility but no
+  longer selects a different message.
 - The metadata line appends salary only when `salaryMin` or `salaryMax` and
   `salaryCurrency` are present and the amounts look source-entered. IDR renders
   as "Rp"; other currencies render their code. No currency is ever inferred or
   converted. A value with more than two decimal places is treated as an
   unverified actor-side conversion, so the whole salary block is omitted. A
   missing or blank `location` is omitted instead of fabricated.
-- A `match` or `partial` is only trusted when its `evidenceQuote` appears in the
-  supplied profile text. Unsupported quotes are downgraded to `missing_evidence`
-  before scoring, so an invented match lowers the score instead of raising it.
+- A match is only trusted when its `evidenceQuote` appears verbatim in the cited
+  profile text and every `sourceRequirementIds` value refers to a real stored
+  requirement. An unsupported quote, unknown evidence, or renamed requirement ID
+  rejects the item instead of turning it into a fabricated strength or gap.
 - Before assessment, stored requirements are normalized into atomic skill
   concepts. A compound "Menguasai ERP dan PPh 21" becomes separate ERP and
   "PPh 21" concepts, while a logical alternative such as "Java or C#" stays one
   item. Duplicate or synonymous concepts merge, and each displayed skill keeps
   provenance back to the stored requirement IDs.
-- Only normalized skill concepts are assessed and scored. Experience
-  requirements are the sole source of display-only `experienceNotes`.
-  Requirements classified as "other", including personality, attitude, work
-  conditions, availability, and preferences, are dropped entirely: never
-  assessed, scored, shown as strengths or gaps, added to experience notes, or
-  returned in the payload as a skill. A job with no assessable skill concepts is
-  skipped and reported through the rejected-jobs count.
+- Only assessable requirements are sent to the assessment model; normalization
+  supplies their stable source IDs, duplicate collapsing, and exclusions rather
+  than the semantic meaning. Experience requirements are the sole source of
+  display-only `experienceNotes`. Requirements classified as "other", including
+  personality, attitude, work conditions, availability, and preferences, are
+  dropped entirely: never assessed, scored, shown as strengths or gaps, added to
+  experience notes, or returned in the payload as a skill. Even if the model
+  returns an excluded criterion, the server rejects that item instead of letting
+  it raise the score. A job with no assessable skill concepts is skipped and
+  reported through the rejected-jobs count.
 - Requirement classification works clause by clause, but a whole requirement
   that clearly names education, certification, or tenure stays one experience
   note before any clause split. Education and degree wording, including
@@ -110,23 +123,30 @@ yang dicari." instead of the generic empty state.
   "Perlu dipelajari". In a combined requirement, a concrete skill still
   survives: "can work independently and is comfortable using Teams" keeps Teams,
   and "Menguasai e-Faktur dan komunikatif" keeps e-Faktur as an assessable skill.
-- Strengths and gaps are derived directly from the one validated assessment.
-  Strengths put required matches before optional matches and are hard-capped at
-  four; `strengthOverflow` reports any valid matches left out. Gaps put required
-  missing skills, then required partial skills, then optional partials, and are
-  hard-capped at three; `gapOverflow` reports the rest. Equivalent labels are
-  deduplicated while distinct concrete skills remain. The card re-applies the
-  same caps defensively. Every point below 100 therefore has at least one
-  required gap behind it that the card shows.
-- The display label comes from the normalized concept, never from the model. A
-  model-supplied label cannot rename, merge, split, or add a skill.
+- Strengths and gaps are rendered from the one validated assessment. Strengths
+  put hard matches before soft matches and are hard-capped at four total;
+  `strengthOverflow` reports any valid matches left out. Gaps put hard gaps
+  before soft gaps and are hard-capped at three total; `gapOverflow` reports the
+  rest. Equivalent labels are deduplicated across both categories while distinct
+  concrete skills remain, and the same skill cannot appear as both a strength and
+  a gap. The card re-applies the same caps defensively. The flat
+  `strengths` and `gaps` arrays are derived from exactly the same capped
+  selection.
+- The model chooses each concise label from the full job context. The server
+  trims and bounds it, restores a domain phrase when the model returned only
+  acronyms, and rejects generic traits or sentence fragments. A requirement such
+  as "Memahami dasar-dasar perpajakan (PPh dan PPN)" is shown as "Dasar
+  perpajakan (PPh & PPN)", never "PPh PPN"; "Teliti" and "their practical
+  implementation in business operations" never become gaps.
 - Before assessment, one relevance screen drops jobs that are clearly in a
   different field from the target role or evidenced skills. When the target role
-  is blank, a deterministic CV anchor gate runs first: a shared seniority word or
-  one cross-domain office tool such as Excel cannot admit an unrelated job. A
-  chemical-engineering CV therefore does not receive a hotel Director of
-  Operations or an Information Security Manager role merely because both are
-  senior. Returning fewer jobs is acceptable. Dropped jobs are reported through
+  is blank, a deterministic CV anchor gate runs first: a shared seniority word,
+  commercial or industry word such as FMCG or sales, or one cross-domain office
+  tool such as Excel cannot admit an unrelated job. A chemical-engineering CV
+  therefore does not receive a Regional Sales Manager, hotel Director of
+  Operations, or Information Security Manager role merely because of incidental
+  overlap; a genuinely relevant senior process/manufacturing role still passes.
+  Returning fewer jobs is acceptable. Dropped jobs are reported through
   the same count. The model screen is a second filter; if it fails, only
   candidates that already passed the deterministic gate continue, and the result
   sets `relevanceFilterFallback`. A failed screen never widens the pool.
@@ -143,11 +163,12 @@ yang dicari." instead of the generic empty state.
 - Retrieval asks the adapter for up to 15 candidates. After the relevance
   screen, at most 5 are compared, and at most 3 are returned. If fewer than 3
   qualify, fewer are shown; empty slots are never filled with weak matches.
-- The response carries `strengths`, `gaps`, and `verdict` derived from the same
-  validated per-job assessment. The card renders those fields directly. A
-  malformed job is skipped without failing the others; if every eligible job is
-  malformed, the request returns a fixed user-safe error instead of a card with
-  invented content.
+- The response carries `hardSkillMatch`, `softSkillMatch`, `hardSkillGap`,
+  `softSkillGap`, `verdict`, and the flat compatibility arrays `strengths` and
+  `gaps`, all derived from the same validated per-job assessment. The card renders
+  the grouped fields directly. A malformed job is skipped without failing the
+  others; if every eligible job is malformed, the request returns a fixed
+  user-safe error instead of a card with invented content.
 - The extraction prompt now asks for atomic qualifications and omits generic
   non-skill lines, but this change does not mutate the stored job database.
   Existing rows keep their previous requirement text and are cleaned by
@@ -158,12 +179,14 @@ yang dicari." instead of the generic empty state.
   browser.
 - Styling stays in the existing `styles.css` with plain HTML elements. No UI
   library, CSS framework, or component dependency is added.
-- The empty state covers a successful request with no recommended jobs;
-  `noConfidentMatch` selects the dedicated no-confident-match message, otherwise
-  the generic empty text is shown. Skipped jobs are reported only as a count,
-  never as raw technical payloads.
+- The empty state covers a successful request with no recommended jobs and uses
+  exactly "Belum ada lowongan yang cukup relevan dengan profil dan level
+  pilihanmu di database saat ini." in every empty case. It never asks for another
+  CV or a target role. Skipped jobs are reported only as a count, never as raw
+  technical payloads.
 - Related technical choices:
-  [0083: Assess each job once and derive the score, lists, and verdict](../decision/0083-assess-each-job-once-and-derive-score-lists-and-verdict.md),
+  [0085: Return up to five jobs and use one empty-state message](../decision/0085-return-up-to-five-jobs-and-use-one-empty-state-message.md),
+  [0084: Return grouped skill assessments from one full job context](../decision/0084-return-grouped-skill-assessments-from-one-job-context.md),
   [0082: Make repeated recommendation runs deterministic where possible](../decision/0082-make-repeated-recommendation-runs-deterministic-where-possible.md),
   [0081: Apply experience-band compatibility to every selected level](../decision/0081-apply-experience-band-compatibility-to-every-selected-level.md),
   [0080: Hide unverifiable converted salaries and never fabricate a location](../decision/0080-hide-unverifiable-converted-salaries-and-never-fabricate-a-location.md),

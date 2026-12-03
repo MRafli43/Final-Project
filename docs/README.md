@@ -139,7 +139,9 @@ Related records, replacement links, or deprecation rationale.
 - [0080: Hide unverifiable converted salaries and never fabricate a location](decision/0080-hide-unverifiable-converted-salaries-and-never-fabricate-a-location.md) - `accepted`
 - [0081: Apply experience-band compatibility to every selected level](decision/0081-apply-experience-band-compatibility-to-every-selected-level.md) - `accepted`
 - [0082: Make repeated recommendation runs deterministic where possible](decision/0082-make-repeated-recommendation-runs-deterministic-where-possible.md) - `accepted`
-- [0083: Assess each job once and derive the score, lists, and verdict](decision/0083-assess-each-job-once-and-derive-score-lists-and-verdict.md) - `accepted`
+- [0083: Assess each job once and derive the score, lists, and verdict](decision/0083-assess-each-job-once-and-derive-score-lists-and-verdict.md) - `superseeded`
+- [0084: Return grouped skill assessments from one full job context](decision/0084-return-grouped-skill-assessments-from-one-job-context.md) - `accepted`
+- [0085: Return up to five jobs and use one empty-state message](decision/0085-return-up-to-five-jobs-and-use-one-empty-state-message.md) - `accepted`
 
 ## Product records
 

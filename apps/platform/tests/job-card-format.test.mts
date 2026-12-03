@@ -6,6 +6,7 @@ import {
   jobMetaParts,
   maxDisplayedGaps,
   maxDisplayedStrengths,
+  selectCardSkills,
 } from '../src/lib/job-card-format.ts'
 
 test('the card caps strengths at four and gaps at three', () => {
@@ -23,6 +24,50 @@ test('a short or absent skill list has no overflow', () => {
   assert.deepEqual(capSkillList(['A'], maxDisplayedStrengths), { items: ['A'], overflow: 0 })
   assert.deepEqual(capSkillList(undefined as unknown as string[], maxDisplayedGaps), {
     items: [],
+    overflow: 0,
+  })
+})
+
+test('the card merges hard and soft skills, dedupes, and caps the total', () => {
+  const result = selectCardSkills(
+    [
+      { skill: 'SQL' },
+      { skill: 'Excel' },
+      { skill: 'Python' },
+      { skill: 'Docker' },
+      { skill: 'AWS' },
+    ],
+    [{ skill: 'sql' }, { skill: 'Komunikasi dengan vendor' }],
+    maxDisplayedStrengths,
+  )
+  assert.deepEqual(
+    result.hard.map((item) => item.skill),
+    ['SQL', 'Excel', 'Python', 'Docker'],
+  )
+  assert.deepEqual(result.soft, [])
+  assert.equal(result.overflow, 2)
+})
+
+test('the card keeps a soft skill only when it fits the total hard-first budget', () => {
+  const result = selectCardSkills(
+    [{ skill: 'SQL' }, { skill: 'Excel' }],
+    [{ skill: 'Koordinasi tim produksi', action: 'Latih koordinasi produksi.' }],
+    maxDisplayedStrengths,
+  )
+  assert.deepEqual(
+    result.hard.map((item) => item.skill),
+    ['SQL', 'Excel'],
+  )
+  assert.deepEqual(result.soft, [
+    { skill: 'Koordinasi tim produksi', action: 'Latih koordinasi produksi.' },
+  ])
+  assert.equal(result.overflow, 0)
+})
+
+test('missing grouped lists render safely without inventing skills', () => {
+  assert.deepEqual(selectCardSkills(undefined, undefined, maxDisplayedGaps), {
+    hard: [],
+    soft: [],
     overflow: 0,
   })
 })

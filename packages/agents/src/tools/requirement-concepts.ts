@@ -63,14 +63,14 @@ export type NormalizedJobRequirements = {
  * learnable skills, so they never become scored concepts.
  */
 const personalityPattern =
-  /\b(?:teamwork|team work|team player|communication|communicat\w*|komunikasi|self[- ]motivat\w*|motivat\w*|eager to learn|willing to learn|willingness to learn|fast learner|quick learner|quick study|learn(?:s|ing)? quickly|attention to detail|detail[- ]oriented|attitude|personality|interpersonal|collaborat\w*|proactive|proaktif|hard[- ]working|disciplin\w*|enjoys?|passionate|passion|analytical|ability to work|tight deadlines?|deadlines?|under pressure|stressful|work(?:ing)? independently|independent(?:ly)?|self[- ]starter|team environment|work(?:ing)? (?:in|on) a team|cross[- ]functional|problem[- ]solving|critical thinking|time management|multitask\w*|adaptab\w*|flexib\w*|leadership|organizational skills|kemampuan analisis|analitis|perhatian terhadap detail|perhatian pada detail|kemampuan koordinasi|bekerja mandiri|kerja mandiri|memimpin tim|pekerja keras|kerja keras|rajin|sopan|ramah|percaya diri|loyal|setia|menjaga kerahasiaan|kerahasiaan data|bekerja dengan target|bekerja di bawah tekanan|tenggat waktu|minat|tertarik|inisiatif|jujur|honest|tegas|berintegritas|integritas|integrity|kreatif|creative|komunikatif)\b/i
+  /\b(?:teamwork|team work|team player|communication|communicat\w*|komunikasi|self[- ]motivat\w*|motivat\w*|eager to learn|willing to learn|willingness to learn|fast learner|quick learner|quick study|learn(?:s|ing)? quickly|attention to detail|detail[- ]oriented|attitude|personality|interpersonal|collaborat\w*|proactive|proaktif|hard[- ]working|disciplin\w*|enjoys?|passionate|passion|analytical|ability to work|tight deadlines?|deadlines?|under pressure|stressful|work(?:ing)? independently|independent(?:ly)?|self[- ]starter|team environment|work(?:ing)? (?:in|on) a team|cross[- ]functional|problem[- ]solving|critical thinking|time management|multitask\w*|adaptab\w*|flexib\w*|leadership|organizational skills|kemampuan analisis|analitis|perhatian terhadap detail|perhatian pada detail|bekerja mandiri|kerja mandiri|memimpin tim|pekerja keras|kerja keras|rajin|sopan|ramah|percaya diri|loyal|setia|menjaga kerahasiaan|kerahasiaan data|bekerja dengan target|bekerja di bawah tekanan|tenggat waktu|minat|tertarik|inisiatif|jujur|honest|tegas|teliti|telaten|cermat|tekun|ulet|sabar|disiplin|kerjasama|kerja sama|berintegritas|integritas|integrity|kreatif|creative|komunikatif)\b/i
 
 /**
  * Work-style wording that is not a learnable skill. Kept separate from
  * personality wording so a concrete tool inside the same clause can be rescued.
  */
 const workStylePattern =
-  /\b(?:self[- ]?learning|belajar mandiri|willing(?:ness)? to learn|mau belajar|eager to learn|fast learner|quick learner|inisiatif|initiative|proactive|proaktif|mandiri|work(?:ing)? independently|independent(?:ly)?|self[- ]starter|prioritas kerja|prioritas pekerjaan|skala prioritas|penentuan prioritas|memprioritaskan|menetapkan prioritas|work\s+priorit(?:y|ies)|priorit(?:y|ies|ize|ise) work|bekerja dengan target|bekerja dengan angka|mencapai target|target[- ]oriented|result[- ]oriented|computer literate|literasi komputer|menguasai komputer|multitask\w*|time management|organizational skills|problem[- ]solving|critical thinking|adaptab\w*|flexib\w*|leadership|memimpin tim|koordinasi|supervis\w*|mengawasi|membawahi|lead(?:ing)? (?:a |the )?team|manage a team|team management|responsible|responsibility|bertanggung jawab|tanggung jawab)\b/i
+  /\b(?:self[- ]?learning|belajar mandiri|willing(?:ness)? to learn|mau belajar|eager to learn|fast learner|quick learner|inisiatif|initiative|proactive|proaktif|mandiri|work(?:ing)? independently|independent(?:ly)?|self[- ]starter|prioritas kerja|prioritas pekerjaan|skala prioritas|penentuan prioritas|memprioritaskan|menetapkan prioritas|work\s+priorit(?:y|ies)|priorit(?:y|ies|ize|ise) work|bekerja dengan target|bekerja dengan angka|mencapai target|target[- ]oriented|result[- ]oriented|computer literate|literasi komputer|menguasai komputer|multitask\w*|time management|organizational skills|problem[- ]solving|critical thinking|adaptab\w*|flexib\w*|leadership|memimpin tim|supervis\w*|mengawasi|membawahi|lead(?:ing)? (?:a |the )?team|manage a team|team management|responsible|responsibility|bertanggung jawab|tanggung jawab)\b/i
 
 /**
  * Availability and work-arrangement requirements. Onsite/hybrid/remote, travel,
@@ -289,6 +289,7 @@ const genericSkillTokens = new Set([
   'administratif',
   'umum',
   'lainnya',
+  'koordinasi',
   'dll',
   'dsb',
   'etc',
@@ -372,6 +373,28 @@ const crossDomainAnchors = new Set([
   'komputer',
 ])
 
+/**
+ * Words that describe a commercial function, industry, or seniority rather than
+ * the candidate's technical field. Sharing one (for example "FMCG" or "sales")
+ * is incidental and cannot establish that a job belongs to the candidate's field.
+ */
+const weakRelevanceTokens = new Set([
+  'sales',
+  'marketing',
+  'retail',
+  'fmcg',
+  'regional',
+  'operations',
+  'operational',
+  'business',
+  'commercial',
+  'customer',
+  'service',
+  'administration',
+  'administrative',
+  'management',
+])
+
 const leadingVerbPattern =
   /^(?:(?:menguasai|memahami|mengelola|melakukan|membuat|mampu|mahir|terbiasa|menggunakan|mengoperasikan|menyusun|menetapkan|menganalisis|melaporkan|memproses|menerapkan|mendukung|membantu|memastikan|proficient\s+(?:in|with)|knowledge\s+of|experience\s+(?:in|with)|ability\s+to|able\s+to|build|develop|create|use|using|write|analyze|analyse|deploy|run|store|operate|maintain|set|work|clean|manage|handle|is|are|be|have|has|familiar\s+with|comfortable\s+using)\b[\s:,-]*)+/i
 
@@ -400,6 +423,25 @@ function concreteLabelTokens(label: string): string[] {
   return [...new Set(result)]
 }
 
+/** Skills whose meaning depends on their domain head noun, not only the acronym. */
+const domainLabelPattern =
+  /\b(?:perpajakan|pajak|akuntansi|auditing|audit|keuangan|finance|taxation|tax)\b/i
+
+/** Render parenthetical alternatives with an ampersand, e.g. "(PPh dan PPN)". */
+function parentheticalAlternatives(label: string): string {
+  return label.replace(/\(([^)]*)\)/g, (_match, inner: string) => {
+    const parts = inner
+      .split(/\s*(?:,|&|\bdan\b|\band\b|\batau\b|\bor\b)\s*/i)
+      .map((part) => part.trim())
+      .filter((part) => part.length > 0)
+    return parts.length > 1 ? `(${parts.join(' & ')})` : `(${inner.trim()})`
+  })
+}
+
+function collapseRepeatedWord(label: string): string {
+  return label.replace(/\b([\p{L}]+)-\1\b/giu, '$1')
+}
+
 export function deriveSkillLabel(requirementText: string): string {
   let label = requirementText.normalize('NFKC').replace(/\s+/g, ' ').trim()
   label = label.replace(leadingVerbPattern, '')
@@ -411,16 +453,45 @@ export function deriveSkillLabel(requirementText: string): string {
   label = label.replace(/[\s:;,.-]+$/u, '').trim()
   if (label.length === 0) return fallbackLabel(requirementText)
   // Prefer concrete tools from a compound phrase so the card shows "Excel",
-  // "SQL", or "PPh 21" rather than a full sentence. Domain phrases without a
-  // concrete token keep their wording.
+  // "SQL", or "PPh 21" rather than a full sentence. Domain phrases such as
+  // "dasar-dasar perpajakan (PPh dan PPN)" keep their context: reducing them to
+  // acronyms alone would lose the skill's meaning.
   const words = label.split(' ')
   if (words.length > 1) {
     const concrete = concreteLabelTokens(label)
-    if (concrete.length > 0) label = concrete.join(' ')
+    if (domainLabelPattern.test(label)) {
+      label = parentheticalAlternatives(label)
+      label = collapseRepeatedWord(label)
+    } else if (concrete.length > 0) {
+      label = concrete.join(' ')
+    }
   }
+  label = label.charAt(0).toUpperCase() + label.slice(1)
   const labelWords = label.split(' ')
   if (labelWords.length > 8) label = labelWords.slice(0, 8).join(' ')
   return label.slice(0, 80).trim()
+}
+
+/** True when a label is only acronyms, tools, numbers, or connectors. */
+function isConcreteOnlyLabel(label: string): boolean {
+  const tokens = labelTokens(label)
+  if (tokens.length === 0) return false
+  return tokens.every(
+    (token) => isConcreteToken(token) || /^\d+$/.test(token) || token === 'dan' || token === 'and',
+  )
+}
+
+/**
+ * Keep the model's concise label, but restore domain context when the model
+ * echoed only acronyms from a requirement whose meaning lives in its head noun.
+ * "PPh PPN" becomes "Dasar perpajakan (PPh & PPN)"; unrelated labels are kept.
+ */
+export function refineSkillLabel(label: string, requirementTexts: readonly string[]): string {
+  const cleaned = label.normalize('NFKC').replace(/\s+/g, ' ').trim()
+  if (cleaned.length === 0) return ''
+  if (!isConcreteOnlyLabel(cleaned)) return cleaned
+  const domainSource = requirementTexts.find((text) => domainLabelPattern.test(text))
+  return domainSource ? deriveSkillLabel(domainSource) : cleaned
 }
 
 /** Case-, punctuation-, and whitespace-insensitive key for equivalent labels. */
@@ -461,6 +532,19 @@ function labelTokens(label: string): string[] {
   ].map((match) => match[0])
 }
 
+/** Words that only appear in sentence fragments, never in a skill name. */
+const fragmentWords = new Set([
+  'their',
+  'its',
+  'his',
+  'her',
+  'our',
+  'practical',
+  'implementation',
+  'implementing',
+  'applied',
+])
+
 /**
  * Reject generic nouns and fragments. A single generic noun such as "Angka" or
  * "Skala prioritas" is not an assessable skill; a domain phrase such as "Analisis
@@ -469,6 +553,7 @@ function labelTokens(label: string): string[] {
 export function isAssessableLabel(label: string): boolean {
   const tokens = labelTokens(label)
   if (tokens.length === 0) return false
+  if (tokens.some((token) => fragmentWords.has(token))) return false
   if (tokens.every((token) => actionOnlyTokens.has(token))) return false
   if (tokens.some((token) => isConcreteToken(token) || concreteSkillLexicon.has(token))) return true
   const meaningful = tokens.filter(
@@ -478,6 +563,78 @@ export function isAssessableLabel(label: string): boolean {
   // One lone generic-looking noun is not enough; require a domain phrase.
   if (tokens.length === 1 && meaningful.length === 1) return true
   return meaningful.length >= 1
+}
+
+/** Generic soft adjectives that must never become learning gaps by themselves. */
+const genericTraitWords = new Set([
+  'teliti',
+  'telaten',
+  'cermat',
+  'tekun',
+  'ulet',
+  'sabar',
+  'rapi',
+  'ramah',
+  'sopan',
+  'jujur',
+  'honest',
+  'disiplin',
+  'komunikatif',
+  'komunikasi',
+  'communication',
+  'interpersonal',
+  'teamwork',
+  'team',
+  'player',
+  'collaborative',
+  'kolaboratif',
+  'proactive',
+  'proaktif',
+  'inisiatif',
+  'initiative',
+  'kreatif',
+  'creative',
+  'mandiri',
+  'independent',
+  'motivated',
+  'motivasi',
+  'ambitious',
+  'loyal',
+  'setia',
+  'integritas',
+  'integrity',
+  'attitude',
+  'personality',
+  'detail',
+  'oriented',
+  'attention',
+  'analitis',
+  'analytical',
+  'kritis',
+  'critical',
+  'thinking',
+  'adaptif',
+  'adaptable',
+  'fleksibel',
+  'flexible',
+  'leadership',
+  'kepemimpinan',
+  'organizational',
+  'multitasking',
+  'multitask',
+  'learner',
+  'belajar',
+])
+
+/**
+ * A label made only of soft-trait words. Used to reject invented soft-skill gaps
+ * such as "Teliti" while keeping a concrete coordination skill that also names
+ * a domain, such as "Koordinasi tim produksi".
+ */
+export function isGenericTraitLabel(label: string): boolean {
+  const tokens = labelTokens(label)
+  if (tokens.length === 0) return true
+  return tokens.every((token) => genericTraitWords.has(token) || labelStopWords.has(token))
 }
 
 type ClauseClassification = {
@@ -744,7 +901,12 @@ export type EvidenceRelevance = {
 /**
  * Deterministic CV-to-role relevance gate for a blank target role. The model
  * screen can still remove a false positive, but it can no longer admit a job that
- * shares only seniority or work conditions with the CV.
+ * shares only seniority, a commercial function, an industry label such as FMCG,
+ * or an office tool with the CV.
+ *
+ * A job is relevant when its title or posting body shares a strong
+ * technical/domain anchor with the CV. Incidental tokens such as "sales",
+ * "regional", "operations", and "FMCG" are never strong anchors by themselves.
  */
 export function evidenceRelevanceForJob(
   job: RelevanceJobText,
@@ -763,8 +925,13 @@ export function evidenceRelevanceForJob(
   const anchors = [...new Set([...titleAnchors, ...bodyAnchors])]
   const crossDomainOnly =
     anchors.length > 0 && anchors.every((token) => crossDomainAnchors.has(token))
-  // One cross-domain tool (for example Excel) is not enough to prove that a job
-  // is in the candidate's field; a domain anchor or two cross-domain anchors are.
-  const relevant = anchors.length > 0 && (!crossDomainOnly || anchors.length >= 2)
+  const isStrong = (token: string) =>
+    !crossDomainAnchors.has(token) && !weakRelevanceTokens.has(token)
+  const strongTitle = titleAnchors.filter(isStrong)
+  const strongBody = bodyAnchors.filter(isStrong)
+  // A single concrete domain or technical anchor is enough; commercial and
+  // seniority words are filtered out above, so incidental overlap such as FMCG,
+  // sales, or "management" cannot admit a job on its own.
+  const relevant = strongTitle.length > 0 || strongBody.length > 0
   return { relevant, anchors, titleAnchors, crossDomainOnly }
 }

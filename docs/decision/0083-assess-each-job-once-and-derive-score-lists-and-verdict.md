@@ -1,6 +1,6 @@
 # 0083: Assess each job once and derive the score, lists, and verdict
 
-Status: accepted
+Status: superseeded
 
 ## Context
 
@@ -134,6 +134,11 @@ handling, and result limits.
   participate in level compatibility.
 
 ## Notes
+
+Superseeded by
+[0084](0084-return-grouped-skill-assessments-from-one-job-context.md), which
+keeps the single-assessment principle but has the model return grouped hard/soft
+lists, the score, and the verdict from the full job context.
 
 Supersedes
 [0067](0067-add-one-skills-only-explanation-call-per-result-set.md) (separate

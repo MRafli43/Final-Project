@@ -1,11 +1,13 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { useId, useState, type ChangeEvent, type FormEvent } from 'react'
 import {
-  capSkillList,
   jobMetaParts,
   maxDisplayedGaps,
   maxDisplayedStrengths,
+  selectCardSkills,
+  type CardSkillItem,
 } from '../lib/job-card-format'
+import { emptyRecommendationsMessage } from '../lib/recommend-messages'
 
 export const Route = createFileRoute('/')({
   component: HomePage,
@@ -28,6 +30,12 @@ type RecommendedJob = {
   fictional: boolean
   score: number
   verdict: string
+  /** Validated grouped assessment, rendered hard-first inside each section. */
+  hardSkillMatch?: JobStrength[]
+  softSkillMatch?: JobStrength[]
+  hardSkillGap?: JobGap[]
+  softSkillGap?: JobGap[]
+  /** Flat compatibility lists; used only when the grouped fields are absent. */
   strengths?: JobStrength[]
   gaps?: JobGap[]
   /** Skills the API capped out of the rendered lists. */
@@ -41,7 +49,6 @@ type RecommendResult = {
   jobs: RecommendedJob[]
   rejectedJobs: { id: string; reason: string }[]
   notice: string
-  noConfidentMatch: boolean
 }
 
 type Level = '' | 'junior' | 'mid' | 'senior'
@@ -64,6 +71,30 @@ const truncatedNotice = 'Hanya bagian pertama CV yang digunakan karena batas pan
 
 function positiveCount(value: number | undefined): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0
+}
+
+function CardSkillList({
+  items,
+  showActions,
+}: {
+  items: readonly CardSkillItem[]
+  showActions: boolean
+}) {
+  return (
+    <ul>
+      {items.map((item, index) => (
+        <li key={`${item.skill}-${index}`}>
+          <p className="requirement">{item.skill}</p>
+          {showActions ? (
+            <p className="learning-action">
+              {item.action ??
+                `Pelajari ${item.skill} atau tambahkan pengalaman ${item.skill} di CV kamu.`}
+            </p>
+          ) : null}
+        </li>
+      ))}
+    </ul>
+  )
 }
 
 function safeHttpUrl(value: string | undefined): string | undefined {
@@ -94,10 +125,7 @@ async function readResult(
   try {
     const data: unknown = await response.json()
     if (typeof data !== 'object' || data === null) return null
-    const { jobs, rejectedJobs, notice, truncated, noConfidentMatch } = data as Record<
-      string,
-      unknown
-    >
+    const { jobs, rejectedJobs, notice, truncated } = data as Record<string, unknown>
     if (!Array.isArray(jobs) || !Array.isArray(rejectedJobs)) return null
 
     return {
@@ -105,7 +133,6 @@ async function readResult(
         jobs: jobs as RecommendedJob[],
         rejectedJobs: rejectedJobs as RecommendResult['rejectedJobs'],
         notice: typeof notice === 'string' ? notice : '',
-        noConfidentMatch: noConfidentMatch === true,
       },
       truncated: truncated === true,
     }
@@ -278,11 +305,7 @@ function RecommendationResults({
         <h2>Hasil rekomendasi</h2>
         {result.notice.length > 0 ? <p className="notice">{result.notice}</p> : null}
         {truncated ? <p className="notice">{truncatedNotice}</p> : null}
-        <p className="empty">
-          {result.noConfidentMatch
-            ? 'Belum ada lowongan yang cukup cocok dengan CV-mu. Coba lengkapi skill atau ubah posisi yang dicari.'
-            : 'Belum ada rekomendasi yang bisa ditampilkan. Coba unggah CV lain atau lengkapi posisi yang dicari.'}
-        </p>
+        <p className="empty">{emptyRecommendationsMessage}</p>
       </section>
     )
   }
@@ -314,24 +337,29 @@ function RecommendationJobCard({ job }: { job: RecommendedJob }) {
   const barPercent = Math.min(100, Math.max(0, scoreValue))
   const scoreLabel = `${scoreValue.toFixed(1)}% cocok`
   const verdict = typeof job.verdict === 'string' ? job.verdict.trim() : ''
-  const strengthSkills = Array.isArray(job.strengths)
-    ? job.strengths
-        .map((item) => (typeof item?.skill === 'string' ? item.skill.trim() : ''))
-        .filter((skill) => skill.length > 0)
-    : []
-  const gapSkills = Array.isArray(job.gaps)
-    ? job.gaps
-        .map((item) => (typeof item?.skill === 'string' ? item.skill.trim() : ''))
-        .filter((skill) => skill.length > 0)
-    : []
-  const cappedStrengths = capSkillList(strengthSkills, maxDisplayedStrengths)
-  const cappedGaps = capSkillList(gapSkills, maxDisplayedGaps)
-  const strengths = cappedStrengths.items
-  const gaps = cappedGaps.items
+  // The grouped lists are the validated contract. An older payload that only has
+  // the flat lists is treated as hard skills so the card still renders, but the
+  // grouped answer always wins when it is present.
+  const grouped = [job.hardSkillMatch, job.softSkillMatch, job.hardSkillGap, job.softSkillGap].some(
+    (list) => Array.isArray(list),
+  )
+  const cappedStrengths = grouped
+    ? selectCardSkills(job.hardSkillMatch, job.softSkillMatch, maxDisplayedStrengths)
+    : selectCardSkills(job.strengths, undefined, maxDisplayedStrengths)
+  const cappedGaps = grouped
+    ? selectCardSkills(job.hardSkillGap, job.softSkillGap, maxDisplayedGaps)
+    : selectCardSkills(job.gaps, undefined, maxDisplayedGaps)
+  const strengthGroups = cappedStrengths
+  const gapGroups = cappedGaps
+  const strengths = [...strengthGroups.hard, ...strengthGroups.soft]
+  const gaps = [...gapGroups.hard, ...gapGroups.soft]
   // Trust the larger count so an older or inconsistent payload still reveals that
   // more skills exist without ever rendering more than the hard limits.
-  const strengthOverflow = Math.max(cappedStrengths.overflow, positiveCount(job.strengthOverflow))
-  const gapOverflow = Math.max(cappedGaps.overflow, positiveCount(job.gapOverflow))
+  const strengthOverflow = Math.max(strengthGroups.overflow, positiveCount(job.strengthOverflow))
+  const gapOverflow = Math.max(gapGroups.overflow, positiveCount(job.gapOverflow))
+  const showGroupLabels =
+    grouped && (strengthGroups.hard.length > 0 || strengthGroups.soft.length > 0)
+  const showGapGroupLabels = grouped && (gapGroups.hard.length > 0 || gapGroups.soft.length > 0)
   const experienceNotes = Array.isArray(job.experienceNotes)
     ? job.experienceNotes.map((note) => note.trim()).filter((note) => note.length > 0)
     : []
@@ -381,13 +409,18 @@ function RecommendationJobCard({ job }: { job: RecommendedJob }) {
         <h4>Yang sudah sesuai</h4>
         {strengths.length > 0 ? (
           <>
-            <ul>
-              {strengths.map((skill, index) => (
-                <li key={`${skill}-${index}`}>
-                  <p className="requirement">{skill}</p>
-                </li>
-              ))}
-            </ul>
+            {strengthGroups.hard.length > 0 ? (
+              <div className="skill-subgroup">
+                {showGroupLabels ? <h5>Hard skill</h5> : null}
+                <CardSkillList items={strengthGroups.hard} showActions={false} />
+              </div>
+            ) : null}
+            {strengthGroups.soft.length > 0 ? (
+              <div className="skill-subgroup">
+                {showGroupLabels ? <h5>Soft skill</h5> : null}
+                <CardSkillList items={strengthGroups.soft} showActions={false} />
+              </div>
+            ) : null}
             {strengthOverflow > 0 ? (
               <p className="muted">+{strengthOverflow} skill lain juga sesuai.</p>
             ) : null}
@@ -400,16 +433,18 @@ function RecommendationJobCard({ job }: { job: RecommendedJob }) {
       {gaps.length > 0 ? (
         <section className="assessment-group">
           <h4>Perlu dipelajari</h4>
-          <ul>
-            {gaps.map((skill, index) => (
-              <li key={`${skill}-${index}`}>
-                <p className="requirement">{skill}</p>
-                <p className="learning-action">
-                  Pelajari {skill} atau tambahkan pengalaman {skill} di CV kamu.
-                </p>
-              </li>
-            ))}
-          </ul>
+          {gapGroups.hard.length > 0 ? (
+            <div className="skill-subgroup">
+              {showGapGroupLabels ? <h5>Hard skill</h5> : null}
+              <CardSkillList items={gapGroups.hard} showActions />
+            </div>
+          ) : null}
+          {gapGroups.soft.length > 0 ? (
+            <div className="skill-subgroup">
+              {showGapGroupLabels ? <h5>Soft skill</h5> : null}
+              <CardSkillList items={gapGroups.soft} showActions />
+            </div>
+          ) : null}
           {gapOverflow > 0 ? (
             <p className="muted">+{gapOverflow} skill lain perlu dipelajari.</p>
           ) : null}

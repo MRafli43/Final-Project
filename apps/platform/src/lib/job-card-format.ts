@@ -25,6 +25,62 @@ export function capSkillList<T>(
   }
 }
 
+export type CardSkillItem = {
+  skill: string
+  action?: string
+}
+
+function toCardSkillItems(items: readonly CardSkillItem[] | undefined): CardSkillItem[] {
+  if (!Array.isArray(items)) return []
+  return items
+    .map((item) => ({
+      skill: typeof item?.skill === 'string' ? item.skill.trim() : '',
+      ...(typeof item?.action === 'string' && item.action.trim().length > 0
+        ? { action: item.action.trim() }
+        : {}),
+    }))
+    .filter((item) => item.skill.length > 0)
+}
+
+function skillItemKey(skill: string): string {
+  return skill
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}+#]+/gu, ' ')
+    .trim()
+}
+
+/**
+ * Merge the validated hard and soft lists into the exact groups the card renders.
+ * Hard items keep priority, equivalent labels collapse across categories, and the
+ * total cap is applied before splitting the result back into hard and soft groups.
+ */
+export function selectCardSkills(
+  hard: readonly CardSkillItem[] | undefined,
+  soft: readonly CardSkillItem[] | undefined,
+  limit: number,
+): { hard: CardSkillItem[]; soft: CardSkillItem[]; overflow: number } {
+  const seen = new Set<string>()
+  const combined: Array<{ item: CardSkillItem; category: 'hard' | 'soft' }> = []
+  for (const [category, items] of [
+    ['hard', hard],
+    ['soft', soft],
+  ] as const) {
+    for (const item of toCardSkillItems(items)) {
+      const key = skillItemKey(item.skill)
+      if (key.length === 0 || seen.has(key)) continue
+      seen.add(key)
+      combined.push({ item, category })
+    }
+  }
+  const { items: shown, overflow } = capSkillList(combined, limit)
+  return {
+    hard: shown.filter((entry) => entry.category === 'hard').map((entry) => entry.item),
+    soft: shown.filter((entry) => entry.category === 'soft').map((entry) => entry.item),
+    overflow,
+  }
+}
+
 const salaryFormatter = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 0 })
 
 /** Currency codes that mean the same stored currency; no conversion is performed. */

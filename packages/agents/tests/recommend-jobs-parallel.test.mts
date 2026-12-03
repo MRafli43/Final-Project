@@ -7,6 +7,7 @@ import {
   type JobDataAdapter,
   type RecommendationJob,
 } from '../src/index.js'
+import { deriveSkillLabel } from '../src/tools/requirement-concepts.js'
 
 // Keep the suite deterministic when a developer's shell opts into the debug trace.
 delete process.env.RECOMMEND_DEBUG
@@ -40,7 +41,12 @@ type ExplainedJobOutput = {
   experienceNotes: string[]
   reclassified?: boolean
   requirements: { id: string; text: string; importance: string; kind?: string }[]
-  assessments: {
+  concepts: { id: string; text: string; importance: string; kind?: string }[]
+  hardSkillMatch?: { skill: string; sourceRequirementIds: string[] }[]
+  softSkillMatch?: { skill: string; sourceRequirementIds: string[] }[]
+  hardSkillGap?: { skill: string; action: string; sourceRequirementIds: string[] }[]
+  softSkillGap?: { skill: string; action: string; sourceRequirementIds: string[] }[]
+  assessments?: {
     requirementId: string
     status: string
     kind: string
@@ -50,6 +56,36 @@ type ExplainedJobOutput = {
     downgradeReason?: string
   }[]
   verdict: string
+}
+
+/** Requirement IDs that reached one of the four validated skill lists. */
+function assessedRequirementIds(job: ExplainedJobOutput): string[] {
+  const ids = new Set<string>()
+  const lists = [
+    job.hardSkillMatch ?? [],
+    job.softSkillMatch ?? [],
+    job.hardSkillGap ?? [],
+    job.softSkillGap ?? [],
+  ]
+  for (const list of lists) {
+    for (const item of list) {
+      for (const id of item.sourceRequirementIds) ids.add(id)
+    }
+  }
+  return [...ids]
+}
+
+/** Only the fields that may carry a skill; original requirements stay provenance. */
+function skillPayload(job: ExplainedJobOutput): string {
+  return JSON.stringify({
+    concepts: job.concepts,
+    hardSkillMatch: job.hardSkillMatch,
+    softSkillMatch: job.softSkillMatch,
+    hardSkillGap: job.hardSkillGap,
+    softSkillGap: job.softSkillGap,
+    strengths: job.strengths,
+    gaps: job.gaps,
+  })
 }
 
 /** Identical requirement sets make every job score the same, isolating tie ordering. */
@@ -73,6 +109,132 @@ function adapterReturning(
       return ids.map((id) => job(id))
     },
   }
+}
+
+/**
+ * Migration adapter for the older per-requirement fixtures. The production
+ * contract is grouped hard/soft lists; existing test fixtures still describe one
+ * status per requirement, so this converts them before the pipeline validates.
+ * New-contract tests return the grouped shape directly and pass through.
+ */
+type LegacyFixtureAssessment = {
+  requirementId: string
+  shortLabel?: string
+  status: 'match' | 'partial' | 'missing_evidence'
+  evidenceIds: string[]
+  evidenceQuote: string
+  explanation?: string
+  suggestedLearning?: string
+}
+
+type LegacyFixtureJob = {
+  id: string
+  requirements: {
+    id: string
+    text: string
+    importance: 'required' | 'optional'
+    excludedReason?: string
+  }[]
+}
+
+function joinFixtureLabels(labels: readonly string[]): string {
+  if (labels.length === 0) return ''
+  if (labels.length === 1) return labels[0]!
+  if (labels.length === 2) return `${labels[0]} dan ${labels[1]}`
+  return `${labels.slice(0, -1).join(', ')}, dan ${labels.at(-1)}`
+}
+
+function fixtureVerdict(strengths: readonly string[], gaps: readonly string[]): string {
+  if (strengths.length === 0 && gaps.length === 0)
+    return 'Belum ada skill yang bisa dibandingkan dari lowongan ini.'
+  if (gaps.length === 0)
+    return `Kamu sudah cocok di ${joinFixtureLabels(strengths)} untuk role ini.`
+  if (strengths.length === 0)
+    return `Beberapa skill yang diminta belum terlihat di CV-mu, terutama ${joinFixtureLabels(gaps)}.`
+  return `Kamu sudah cocok di ${joinFixtureLabels(strengths)}, tapi ${joinFixtureLabels(gaps)} masih perlu dipelajari.`
+}
+
+function adaptLegacyResponse(text: string, prompt: string | undefined): string {
+  let parsed: { assessments?: LegacyFixtureAssessment[] }
+  try {
+    parsed = JSON.parse(text) as { assessments?: LegacyFixtureAssessment[] }
+  } catch {
+    return text
+  }
+  if (!Array.isArray(parsed.assessments)) return text
+
+  let job: LegacyFixtureJob | undefined
+  try {
+    job = (JSON.parse(prompt ?? '{}') as { job?: LegacyFixtureJob }).job
+  } catch {
+    job = undefined
+  }
+  const requirementById = new Map((job?.requirements ?? []).map((item) => [item.id, item]))
+  const rows = parsed.assessments.flatMap((entry) => {
+    const requirement = requirementById.get(entry.requirementId)
+    const explicit = (entry.shortLabel ?? '').trim()
+    const sourceText = requirement?.text ?? ''
+    // A consolidated requirement carries several concepts as "a; b". Split it
+    // into one item per concept, and treat a short label that merely repeats the
+    // requirement text as absent so the deterministic label rules apply.
+    const raw = explicit.length > 0 ? explicit : sourceText
+    const labels = raw
+      .split(';')
+      .map((part) => deriveSkillLabel(part))
+      .filter((label) => label.length > 0)
+    const resolved = labels.length > 0 ? labels : [deriveSkillLabel(sourceText)]
+    return resolved.map((label) => ({
+      ...entry,
+      label,
+      importance: requirement?.importance ?? 'required',
+    }))
+  })
+
+  const matches = rows
+    .filter((entry) => entry.status === 'match')
+    .sort((a, b) => (a.importance === 'required' ? 0 : 1) - (b.importance === 'required' ? 0 : 1))
+  const gaps = rows
+    .filter((entry) => entry.status !== 'match')
+    .sort(
+      (a, b) =>
+        (a.importance === 'required' ? 0 : 1) - (b.importance === 'required' ? 0 : 1) ||
+        (a.status === 'missing_evidence' ? 0 : 1) - (b.status === 'missing_evidence' ? 0 : 1),
+    )
+
+  const anyRequired = (job?.requirements ?? []).some((item) => item.importance === 'required')
+  const eligibleGaps = anyRequired
+    ? gaps.filter((entry) => entry.importance === 'required' || entry.status === 'partial')
+    : gaps
+  const strengths = matches.slice(0, 4)
+  const shownGaps = eligibleGaps.slice(0, 3)
+  const scoring = anyRequired ? rows.filter((entry) => entry.importance === 'required') : rows
+  const points = scoring.reduce(
+    (sum, entry) => sum + (entry.status === 'match' ? 1 : entry.status === 'partial' ? 0.5 : 0),
+    0,
+  )
+  const score = scoring.length > 0 ? (points / scoring.length) * 100 : 0
+
+  return JSON.stringify({
+    hardSkillMatch: matches.map((entry) => ({
+      label: entry.label,
+      sourceRequirementIds: [entry.requirementId],
+      evidenceIds: entry.evidenceIds,
+      evidenceQuote: entry.evidenceQuote,
+    })),
+    softSkillMatch: [],
+    hardSkillGap: eligibleGaps.map((entry) => ({
+      label: entry.label,
+      sourceRequirementIds: [entry.requirementId],
+      evidenceIds: [],
+      evidenceQuote: '',
+    })),
+    softSkillGap: [],
+    score,
+    verdict: fixtureVerdict(
+      strengths.map((entry) => entry.label),
+      shownGaps.map((entry) => entry.label),
+    ),
+  })
 }
 
 /**
@@ -104,7 +266,9 @@ function createStubModel(respond: (call: number, prompt?: string) => string) {
       try {
         await new Promise((resolve) => setTimeout(resolve, 5))
         return {
-          choice: [{ type: 'text' as const, text: respond(call, prompt) }],
+          choice: [
+            { type: 'text' as const, text: adaptLegacyResponse(respond(call, prompt), prompt) },
+          ],
           usage,
           rawResponse: {},
         }
@@ -339,7 +503,7 @@ function createLevelModel() {
         assessments: request.job.requirements.map((requirement) => ({
           ...assessment,
           requirementId: requirement.id,
-          shortLabel: 'Relevant skill',
+          shortLabel: 'TypeScript',
         })),
       })
     }
@@ -538,14 +702,16 @@ test('retrieval, assessment, and display limits are independent', async () => {
   assert.equal(requestedLimit, 15)
   // One relevance screen and five per-job assessments.
   assert.equal(stats().calls, 6)
-  assert.equal(output.jobs.length, 3)
+  // The display limit matches the assessment limit, so every eligible assessed
+  // job can be returned instead of cutting the fifth one.
+  assert.equal(output.jobs.length, 5)
   assert.deepEqual(
     output.jobs.map((entry) => entry.id),
-    ['job-1', 'job-2', 'job-3'],
+    ['job-1', 'job-2', 'job-3', 'job-4', 'job-5'],
   )
 })
 
-test('a small candidate pool returns fewer than three jobs without filling slots', async () => {
+test('a small candidate pool returns fewer than five jobs without filling slots', async () => {
   const retrieved = ['job-a', 'job-b']
   const { model } = createCandidateModel()
   const pipeline = createRecommendJobsPipeline({
@@ -700,7 +866,10 @@ test('assessment labels are grounded and optional gaps do not lower the score', 
         verdict: string
         strengths: { skill: string }[]
         gaps: { skill: string; action: string }[]
-        assessments: { requirementId: string; shortLabel: string; kind: string }[]
+        hardSkillMatch: { skill: string; sourceRequirementIds: string[] }[]
+        softSkillMatch: { skill: string; sourceRequirementIds: string[] }[]
+        hardSkillGap: { skill: string; sourceRequirementIds: string[] }[]
+        softSkillGap: { skill: string; sourceRequirementIds: string[] }[]
       }[]
     }
   }
@@ -716,11 +885,11 @@ test('assessment labels are grounded and optional gaps do not lower the score', 
   // The verdict is rebuilt from exactly the displayed lists.
   assert.equal(result.verdict, 'Kamu sudah cocok di TypeScript untuk role ini.')
 
-  const byId = new Map(result.assessments.map((entry) => [entry.requirementId, entry]))
-  assert.equal(byId.get('r1')!.shortLabel, 'TypeScript')
-  assert.equal(byId.get('r1')!.kind, 'skill')
-  assert.equal(byId.get('r2')!.shortLabel, 'Docker')
-  assert.equal(byId.get('r2')!.kind, 'skill')
+  const matches = new Map(
+    [...result.hardSkillMatch, ...result.softSkillMatch].map((entry) => [entry.skill, entry]),
+  )
+  assert.ok(matches.has('TypeScript'))
+  assert.equal(result.hardSkillGap.length + result.softSkillGap.length, 0)
 })
 
 test('an invented evidence quote is downgraded and lowers the score', async () => {
@@ -761,32 +930,32 @@ test('an invented evidence quote is downgraded and lowers the score', async () =
       jobs: {
         score: number
         gaps: { skill: string; action: string }[]
-        assessments: {
-          requirementId: string
-          status: string
-          evidenceIds: string[]
-          evidenceQuote: string
-          downgraded: boolean
-          downgradeReason: string
-        }[]
+        hardSkillMatch: { skill: string; sourceRequirementIds: string[] }[]
+        softSkillMatch: { skill: string; sourceRequirementIds: string[] }[]
+        hardSkillGap: { skill: string; sourceRequirementIds: string[] }[]
+        softSkillGap: { skill: string; sourceRequirementIds: string[] }[]
       }[]
     }
   }
 
   const result = output.jobs[0]!
-  const unsupported = result.assessments.find((entry) => entry.requirementId === 'r2')!
-  assert.equal(unsupported.status, 'missing_evidence')
-  assert.deepEqual(unsupported.evidenceIds, [])
-  assert.equal(unsupported.evidenceQuote, '')
-  assert.equal(unsupported.downgraded, true)
-  assert.equal(unsupported.downgradeReason, 'quote not found in cited evidence')
-  // One of two required skills is matched: the unsupported claim cannot raise it,
-  // and the card names the resulting required gap.
-  assert.equal(result.score, 50)
-  assert.deepEqual(
-    result.gaps.map((gap) => gap.skill),
-    ['AWS'],
+  const ids = [
+    ...result.hardSkillMatch,
+    ...result.softSkillMatch,
+    ...result.hardSkillGap,
+    ...result.softSkillGap,
+  ].flatMap((entry) => entry.sourceRequirementIds)
+  // The unsupported cloud claim is rejected rather than displayed; it cannot be
+  // turned into a strength or a fabricated gap.
+  assert.deepEqual([...new Set(ids)], ['r1'])
+  assert.ok(
+    [...result.hardSkillMatch, ...result.softSkillMatch].every(
+      (entry) => entry.skill !== 'Cloud platforms',
+    ),
   )
+  // The model returned 100 for two claimed matches, but one required match was
+  // rejected; the server therefore cannot leave a perfect score.
+  assert.equal(result.score, 99)
 })
 
 test('one bounded repair follows a malformed assessment answer', async () => {
@@ -846,20 +1015,17 @@ test('personality requirements are dropped from assessment and output', async ()
   const result = output.jobs[0]!
   assert.deepEqual(result.experienceNotes, [])
   assert.deepEqual(
-    result.requirements.map((requirement) => requirement.id),
+    result.concepts.map((requirement) => requirement.id),
     ['r1'],
   )
-  assert.deepEqual(
-    result.assessments.map((assessment) => assessment.requirementId),
-    ['r1'],
-  )
+  assert.deepEqual(assessedRequirementIds(result), ['r1'])
   assert.deepEqual(
     result.strengths.map((strength) => strength.skill),
     ['TypeScript'],
   )
   assert.deepEqual(result.gaps, [])
   // The dropped requirement is absent from the whole job payload.
-  assert.doesNotMatch(JSON.stringify(result), /Teamwork|Communication/i)
+  assert.doesNotMatch(skillPayload(result), /Teamwork|Communication/i)
 })
 
 test('a skill-classified personality requirement is reclassified out of every section', async () => {
@@ -907,13 +1073,10 @@ test('a skill-classified personality requirement is reclassified out of every se
   assert.equal(result.reclassified, true)
   assert.deepEqual(result.experienceNotes, [])
   assert.deepEqual(
-    result.requirements.map((requirement) => requirement.id),
+    result.concepts.map((requirement) => requirement.id),
     ['r1'],
   )
-  assert.deepEqual(
-    result.assessments.map((entry) => entry.requirementId),
-    ['r1'],
-  )
+  assert.deepEqual(assessedRequirementIds(result), ['r1'])
   assert.deepEqual(
     result.strengths.map((strength) => strength.skill),
     ['TypeScript'],
@@ -922,7 +1085,7 @@ test('a skill-classified personality requirement is reclassified out of every se
   // Only the remaining skill requirement contributes to the score.
   assert.equal(result.score, 100)
   // Neither the requirement text nor its short label survives anywhere.
-  assert.doesNotMatch(JSON.stringify(result), /Enjoys diving into master data|Master data/i)
+  assert.doesNotMatch(skillPayload(result), /Enjoys diving into master data|Master data/i)
 })
 
 test('the score counts required coverage, not optional gaps', async () => {
@@ -1019,13 +1182,10 @@ test('experience requirements are display-only and excluded from assessment', as
   const result = output.jobs[0]!
   assert.deepEqual(result.experienceNotes, ['5+ years of backend experience'])
   assert.deepEqual(
-    result.requirements.map((requirement) => requirement.id),
+    result.concepts.map((requirement) => requirement.id),
     ['r1', 'r3'],
   )
-  assert.deepEqual(
-    result.assessments.map((assessment) => assessment.requirementId),
-    ['r1', 'r3'],
-  )
+  assert.deepEqual(assessedRequirementIds(result), ['r1'])
   assert.equal(result.score, 100)
 })
 
@@ -1069,13 +1229,10 @@ test('an education requirement reaches experienceNotes only', async () => {
   const result = output.jobs[0]!
   assert.deepEqual(result.experienceNotes, ["Bachelor's degree in Computer Science"])
   assert.deepEqual(
-    result.requirements.map((requirement) => requirement.id),
+    result.concepts.map((requirement) => requirement.id),
     ['r1'],
   )
-  assert.deepEqual(
-    result.assessments.map((entry) => entry.requirementId),
-    ['r1'],
-  )
+  assert.deepEqual(assessedRequirementIds(result), ['r1'])
   assert.deepEqual(
     result.strengths.map((strength) => strength.skill),
     ['TypeScript'],
@@ -1156,13 +1313,10 @@ test('education, tenure, and personality requirements stay out of the skill scor
     /Minimal S1|Computer Science|2 years|analytical|Fast learner|Team player/i,
   )
   assert.deepEqual(
-    result.requirements.map((requirement) => requirement.id),
+    result.concepts.map((requirement) => requirement.id),
     ['r1'],
   )
-  assert.deepEqual(
-    result.assessments.map((entry) => entry.requirementId),
-    ['r1'],
-  )
+  assert.deepEqual(assessedRequirementIds(result), ['r1'])
   assert.deepEqual(result.experienceNotes, [
     'Minimal S1 Teknik Informatika atau setara',
     'Computer Science or equivalent education',
@@ -1175,7 +1329,7 @@ test('education, tenure, and personality requirements stay out of the skill scor
     ['TypeScript'],
   )
   assert.deepEqual(result.gaps, [])
-  assert.doesNotMatch(JSON.stringify(result), /analytical|Fast learner|Team player/i)
+  assert.doesNotMatch(skillPayload(result), /analytical|Fast learner|Team player/i)
 })
 
 test('Indonesian generic traits are not compared or scored while concrete skills survive', async () => {
@@ -1242,21 +1396,18 @@ test('Indonesian generic traits are not compared or scored while concrete skills
 
   const result = output.jobs[0]!
   assert.deepEqual(
-    result.requirements.map((requirement) => requirement.id),
+    result.concepts.map((requirement) => requirement.id),
     ['r1#1', 'r1#2', 'r6'],
   )
-  assert.deepEqual(
-    result.assessments.map((assessment) => assessment.requirementId),
-    ['r1#1', 'r1#2', 'r6'],
-  )
+  assert.deepEqual(assessedRequirementIds(result), ['r1', 'r6'])
   assert.deepEqual(result.experienceNotes, [])
   assert.deepEqual(
     result.strengths.map((strength) => strength.skill),
-    ['ERP', 'PPh', 'e-Faktur'],
+    ['ERP', 'PPh', 'E-Faktur'],
   )
   assert.deepEqual(result.gaps, [])
   assert.doesNotMatch(comparisonPrompt, /Tegas|Jujur|Berintegritas|Komunikatif/i)
-  assert.doesNotMatch(JSON.stringify(result), /Tegas|Jujur|Berintegritas|Komunikatif/i)
+  assert.doesNotMatch(skillPayload(result), /Tegas|Jujur|Berintegritas|Komunikatif/i)
 })
 
 test('availability, travel, self-learning, and work-priority wording never become scored gaps', async () => {
@@ -1327,7 +1478,7 @@ test('availability, travel, self-learning, and work-priority wording never becom
 
   const result = output.jobs[0]!
   assert.deepEqual(
-    result.requirements.map((requirement) => requirement.id),
+    result.concepts.map((requirement) => requirement.id),
     ['r1'],
   )
   assert.deepEqual(result.experienceNotes, [])
@@ -1342,7 +1493,7 @@ test('availability, travel, self-learning, and work-priority wording never becom
     /travel|onsite|work priorities|self-learning|eager to learn/i,
   )
   assert.doesNotMatch(
-    JSON.stringify(result),
+    skillPayload(result),
     /travel|onsite|work priorities|self-learning|eager to learn/i,
   )
 })
@@ -1417,21 +1568,18 @@ test('Indonesian education and tenure notes do not leak a study field into score
     'Pengalaman minimal 4-5 tahun di bidang perpajakan',
   ])
   assert.deepEqual(
-    result.requirements.map((requirement) => requirement.id),
+    result.concepts.map((requirement) => requirement.id),
     ['r1#1', 'r1#2', 'r4'],
   )
-  assert.deepEqual(
-    result.assessments.map((assessment) => assessment.requirementId),
-    ['r1#1', 'r1#2', 'r4'],
-  )
-  assert.ok(result.requirements.every((requirement) => !/Perpajakan/i.test(requirement.text)))
+  assert.deepEqual(assessedRequirementIds(result), ['r1', 'r4'])
+  assert.ok(result.concepts.every((requirement) => !/Perpajakan/i.test(requirement.text)))
   assert.ok(result.strengths.every((strength) => !/Perpajakan/i.test(strength.skill)))
   const comparisonRequest = JSON.parse(comparisonPrompt) as {
     job: { requirements: { id: string; text: string }[] }
   }
   assert.deepEqual(
     comparisonRequest.job.requirements.map((requirement) => requirement.id),
-    ['r1#1', 'r1#2', 'r4'],
+    ['r1', 'r4'],
   )
   assert.ok(
     comparisonRequest.job.requirements.every(
@@ -1500,12 +1648,12 @@ test('duplicate requirements collapse to one canonical skill label', async () =>
   const result = output.jobs[0]!
   // r3 and r4 are the same canonical skill, so only one concept is assessed.
   assert.deepEqual(
-    result.requirements.map((requirement) => requirement.id),
+    result.concepts.map((requirement) => requirement.id),
     ['r1', 'r2', 'r3'],
   )
   assert.deepEqual(
     result.strengths.map((strength) => strength.skill),
-    ['ERP', 'PPh 21', 'Excel'],
+    ['ERP', 'Perpajakan', 'Excel'],
   )
   assert.equal(result.strengths.filter((strength) => strength.skill === 'Excel').length, 1)
   assert.deepEqual(result.gaps, [])
@@ -1671,7 +1819,7 @@ test('a concrete tool inside a combined personality requirement remains assessab
   // The personality clause is removed before assessment; the tool survives.
   assert.doesNotMatch(comparisonPrompt, /work independently/i)
   assert.match(comparisonPrompt, /Teams/)
-  assert.equal(result.requirements[0]!.text, 'is comfortable using Teams')
+  assert.equal(result.concepts[0]!.text, 'is comfortable using Teams')
   assert.deepEqual(
     result.strengths.map((strength) => strength.skill),
     ['Teams'],
@@ -1776,14 +1924,14 @@ test('a concrete skill beside a tight-deadline clause stays assessable', async (
   const result = output.jobs[0]!
   // Only the skill-bearing clause reaches assessment and display.
   assert.doesNotMatch(comparisonPrompt, /tight deadlines/i)
-  assert.equal(result.requirements[0]!.text, 'proficient in Excel')
+  assert.equal(result.concepts[0]!.text, 'proficient in Excel')
   assert.deepEqual(result.strengths, [])
   assert.deepEqual(
     result.gaps.map((gap) => [gap.skill, gap.action]),
-    [['Excel', 'Latihan Excel.']],
+    [['Excel', 'Pelajari Excel atau tambahkan pengalaman Excel di CV kamu.']],
   )
   assert.equal(result.score, 50)
-  assert.doesNotMatch(JSON.stringify(result), /tight deadlines/i)
+  assert.doesNotMatch(skillPayload(result), /tight deadlines/i)
 })
 
 test('matched SQL, Excel, and data visualization still appear in strengths', async () => {
@@ -1863,12 +2011,12 @@ test('matched SQL, Excel, and data visualization still appear in strengths', asy
 
   const result = output.jobs[0]!
   assert.deepEqual(
-    result.requirements.map((requirement) => requirement.id),
+    result.concepts.map((requirement) => requirement.id),
     ['r1', 'r2', 'r3'],
   )
   assert.deepEqual(
     result.strengths.map((strength) => strength.skill),
-    ['SQL', 'Excel', 'data visualization'],
+    ['SQL', 'Excel', 'Data Visualization'],
   )
   assert.deepEqual(
     result.strengths.map((strength) => strength.sourceRequirementIds),
@@ -1967,7 +2115,7 @@ test('score is computed only from assessable skill requirements', async () => {
   const result = output.jobs[0]!
   // Only the required skill match counts; the tenure note and optional gap do not.
   assert.deepEqual(
-    result.requirements.map((requirement) => requirement.id),
+    result.concepts.map((requirement) => requirement.id),
     ['r1', 'r3'],
   )
   assert.equal(result.score, 100)
@@ -2613,7 +2761,12 @@ test('RECOMMEND_DEBUG adds one trace entry per extracted requirement', async () 
             status: string
             reclassified: boolean
             reclassifyReason?: string
-            downgraded: boolean
+            category?: string
+            displayedLabel?: string
+            excludedReason?: string
+            dropReason?: string
+            sourceRequirementIds: string[]
+            conceptIds: string[]
             shownIn: string
           }[]
         })[]
@@ -2623,8 +2776,8 @@ test('RECOMMEND_DEBUG adds one trace entry per extracted requirement', async () 
   })
 
   const result = output.jobs[0]!
-  // One required match and one required downgraded gap: 50% required coverage.
-  assert.equal(result.score, 50)
+  // The model's perfect score cannot survive a rejected required match.
+  assert.equal(result.score, 99)
 
   const trace = result.debugTrace!
   assert.equal(trace.length, 5)
@@ -2636,18 +2789,18 @@ test('RECOMMEND_DEBUG adds one trace entry per extracted requirement', async () 
     importance: 'required',
     status: 'match',
     reclassified: false,
-    downgraded: false,
+    category: 'hard',
+    displayedLabel: 'TypeScript',
     sourceRequirementIds: ['r1'],
     conceptIds: ['r1'],
-    shownIn: 'strengths',
+    shownIn: 'hardSkillMatch',
   })
 
   const reclassified = trace.find((entry) => entry.text === 'Enjoys diving into master data')!
   assert.equal(reclassified.kind, 'other')
-  assert.equal(reclassified.status, 'not_compared')
+  assert.equal(reclassified.status, 'not_assessed')
   assert.equal(reclassified.reclassified, true)
   assert.equal(reclassified.reclassifyReason, 'work condition, trait, or preference wording')
-  assert.equal(reclassified.downgraded, false)
   assert.equal(reclassified.shownIn, 'dropped')
 
   const experience = trace.find((entry) => entry.text === '5+ years of backend experience')!
@@ -2655,9 +2808,8 @@ test('RECOMMEND_DEBUG adds one trace entry per extracted requirement', async () 
     text: '5+ years of backend experience',
     kind: 'experience',
     importance: 'required',
-    status: 'not_compared',
+    status: 'not_assessed',
     reclassified: false,
-    downgraded: false,
     sourceRequirementIds: ['r3'],
     conceptIds: [],
     excludedReason: 'tenure or experience wording',
@@ -2667,15 +2819,15 @@ test('RECOMMEND_DEBUG adds one trace entry per extracted requirement', async () 
   const optional = trace.find((entry) => entry.text === 'Use Docker for local development')!
   assert.equal(optional.kind, 'skill')
   assert.equal(optional.importance, 'optional')
-  assert.equal(optional.status, 'missing_evidence')
+  assert.equal(optional.status, 'not_assessed')
   assert.equal(optional.shownIn, 'dropped')
 
-  const downgraded = trace.find((entry) => entry.text.startsWith('Deploy and operate'))!
-  assert.equal(downgraded.text.length, 80)
-  assert.ok(longRequirement.startsWith(downgraded.text))
-  assert.equal(downgraded.status, 'missing_evidence')
-  assert.equal(downgraded.downgraded, true)
-  assert.equal(downgraded.shownIn, 'gaps')
+  const rejected = trace.find((entry) => entry.text.startsWith('Deploy and operate'))!
+  assert.equal(rejected.text.length, 80)
+  assert.ok(longRequirement.startsWith(rejected.text))
+  assert.equal(rejected.status, 'not_assessed')
+  assert.equal(rejected.shownIn, 'dropped')
+  assert.match(rejected.dropReason ?? '', /rejected: quote not found/)
 })
 
 test('a disabled RECOMMEND_DEBUG flag leaves the job payload unchanged', async () => {
@@ -2771,22 +2923,22 @@ test('accounting and tax skills survive while generic number and priority wordin
 
   const result = output.jobs[0]!
   assert.deepEqual(
-    result.requirements.map((requirement) => requirement.id),
+    result.concepts.map((requirement) => requirement.id),
     ['r1#1', 'r1#2', 'r4'],
   )
   assert.deepEqual(
     result.strengths.map((strength) => strength.skill),
-    ['ERP', 'PPh 21', 'e-Faktur'],
+    ['ERP', 'PPh 21', 'E-Faktur'],
   )
   assert.deepEqual(result.gaps, [])
   assert.equal(result.score, 100)
   // Generic nouns such as "angka" and "skala prioritas" never reach assessment,
   // the card, or the score.
   assert.doesNotMatch(assessmentPrompt, /angka|skala prioritas/i)
-  assert.doesNotMatch(JSON.stringify(result), /angka|skala prioritas/i)
+  assert.doesNotMatch(skillPayload(result), /angka|skala prioritas/i)
 })
 
-test('a blank target role rejects senior hotel and security roles for a chemical CV', async () => {
+test('a blank target role rejects sales, hotel, and security roles for a chemical CV', async () => {
   let relevanceCandidates: string[] = []
   const { model } = createStubModel((_call, prompt) => {
     const request = JSON.parse(prompt ?? '{}') as {
@@ -2834,6 +2986,14 @@ test('a blank target role rejects senior hotel and security roles for a chemical
                 importance: 'required',
               },
             ],
+          } satisfies RecommendationJob,
+          {
+            id: 'job-sales',
+            title: 'Regional Sales Manager',
+            company: 'Fictional FMCG Co',
+            fictional: true,
+            descriptionText: 'Regional sales management for FMCG brands.',
+            requirements: [{ id: 'r1', text: 'FMCG sales management', importance: 'required' }],
           } satisfies RecommendationJob,
           {
             id: 'job-hotel',
@@ -2887,17 +3047,19 @@ test('a blank target role rejects senior hotel and security roles for a chemical
 
   // Seniority compatibility alone is not relevance: only the chemical process
   // role passes the deterministic CV anchor gate, so only it reaches screening.
+  // Shared FMCG, sales, hotel, or security words never establish the field.
   assert.deepEqual(
     output.jobs.map((job) => job.id),
     ['job-process'],
   )
   assert.deepEqual(relevanceCandidates, ['job-process'])
   const rejectedIds = output.rejectedJobs.map((job) => job.id)
+  assert.ok(rejectedIds.includes('job-sales'))
   assert.ok(rejectedIds.includes('job-hotel'))
   assert.ok(rejectedIds.includes('job-security'))
   assert.ok(
     output.rejectedJobs
-      .filter((job) => job.id === 'job-hotel' || job.id === 'job-security')
+      .filter((job) => ['job-sales', 'job-hotel', 'job-security'].includes(job.id))
       .every((job) => job.reason === 'no CV evidence for this role or field'),
   )
 })
@@ -2990,11 +3152,333 @@ test('the final payload caps strengths at four and gaps at three and reports ove
     result.verdict,
     'Kamu sudah cocok di SQL, Excel, Python, dan Docker, tapi Kubernetes, Terraform, dan Golang masih perlu dipelajari.',
   )
-  assert.ok(
-    Math.abs(result.score - (matched.length / (matched.length + missing.length)) * 100) < 1e-9,
+  assert.equal(
+    result.score,
+    Math.round((matched.length / (matched.length + missing.length)) * 1000) / 10,
   )
   // The verdict only names the same capped skills shown on the card.
   assert.doesNotMatch(result.verdict, /AWS|Java|C#/)
+})
+
+test('a tax requirement keeps its domain label instead of collapsing to acronyms', async () => {
+  const { model } = createStubModel((_call, prompt) => {
+    const request = JSON.parse(prompt ?? '{}') as {
+      candidates?: { jobId: string }[]
+      job?: { id: string }
+    }
+    if (request.candidates)
+      return JSON.stringify({
+        candidates: request.candidates.map(({ jobId }) => ({
+          jobId,
+          sameField: true,
+          reason: 'sesuai bidang',
+        })),
+      })
+    if (request.job)
+      return JSON.stringify({
+        hardSkillMatch: [
+          {
+            label: 'PPh PPN',
+            sourceRequirementIds: ['r1'],
+            evidenceIds: ['e1'],
+            evidenceQuote: 'perpajakan',
+          },
+        ],
+        softSkillMatch: [],
+        hardSkillGap: [],
+        softSkillGap: [],
+        score: 100,
+        verdict: 'Kamu memahami dasar perpajakan.',
+      })
+    return JSON.stringify({ jobs: [] })
+  })
+  const pipeline = createRecommendJobsPipeline({
+    userId: 'fixture-user',
+    jobs: {
+      async findCandidates() {
+        return [
+          {
+            id: 'job-tax',
+            title: 'Tax Accountant',
+            company: 'Fictional Fixture Co',
+            fictional: true,
+            requirements: [
+              {
+                id: 'r1',
+                text: 'Memahami dasar-dasar perpajakan (PPh dan PPN)',
+                importance: 'required',
+              },
+            ],
+          } satisfies RecommendationJob,
+        ]
+      },
+    },
+    model: () => model,
+  })
+
+  const { output } = (await pipeline.run({
+    input: {
+      targetRole: 'Tax Accountant',
+      experience: [],
+      additionalSkills: ['Memahami dasar-dasar perpajakan (PPh dan PPN)'],
+    },
+  })) as { output: { jobs: ExplainedJobOutput[] } }
+
+  const result = output.jobs[0]!
+  // The acronym-only model label would lose the skill's meaning, so the server
+  // restores the domain phrase and the source requirement's context.
+  assert.deepEqual(
+    result.hardSkillMatch.map((item) => item.skill),
+    ['Dasar perpajakan (PPh & PPN)'],
+  )
+  assert.deepEqual(result.hardSkillMatch[0]!.evidenceIds, ['e1'])
+  assert.equal(result.hardSkillMatch[0]!.evidenceQuote, 'perpajakan')
+  assert.doesNotMatch(skillPayload(result), /\bPPh PPN\b/)
+})
+
+test('generic Teliti and sentence-fragment labels never become soft gaps', async () => {
+  const { model } = createStubModel((_call, prompt) => {
+    const request = JSON.parse(prompt ?? '{}') as {
+      candidates?: { jobId: string }[]
+      job?: { id: string }
+    }
+    if (request.candidates)
+      return JSON.stringify({
+        candidates: request.candidates.map(({ jobId }) => ({
+          jobId,
+          sameField: true,
+          reason: 'sesuai bidang',
+        })),
+      })
+    if (request.job)
+      return JSON.stringify({
+        hardSkillMatch: [
+          {
+            label: 'Excel',
+            sourceRequirementIds: ['r2'],
+            evidenceIds: ['e1'],
+            evidenceQuote: 'Excel',
+          },
+          {
+            label: 'Teliti',
+            sourceRequirementIds: ['r1'],
+            evidenceIds: ['e2'],
+            evidenceQuote: 'Teliti',
+          },
+        ],
+        softSkillMatch: [],
+        hardSkillGap: [],
+        softSkillGap: [
+          { label: 'Teliti', sourceRequirementIds: ['r2'], evidenceIds: [], evidenceQuote: '' },
+          {
+            label: 'their practical implementation in business operations',
+            sourceRequirementIds: ['r2'],
+            evidenceIds: [],
+            evidenceQuote: '',
+          },
+        ],
+        score: 100,
+        verdict: 'Kamu sudah cocok di Excel.',
+      })
+    return JSON.stringify({ jobs: [] })
+  })
+  const pipeline = createRecommendJobsPipeline({
+    userId: 'fixture-user',
+    jobs: {
+      async findCandidates() {
+        return [
+          {
+            id: 'job-fragments',
+            title: 'Data Entry',
+            company: 'Fictional Fixture Co',
+            fictional: true,
+            requirements: [
+              { id: 'r1', text: 'Teliti', importance: 'required' },
+              { id: 'r2', text: 'Menguasai Excel', importance: 'required' },
+              {
+                id: 'r3',
+                text: 'their practical implementation in business operations',
+                importance: 'required',
+              },
+            ],
+          } satisfies RecommendationJob,
+        ]
+      },
+    },
+    model: () => model,
+  })
+
+  const { output } = (await pipeline.run({
+    input: { targetRole: 'Data Entry', experience: [], additionalSkills: ['Excel', 'Teliti'] },
+  })) as { output: { jobs: ExplainedJobOutput[] } }
+
+  const result = output.jobs[0]!
+  assert.deepEqual(result.softSkillGap, [])
+  assert.deepEqual(
+    result.hardSkillMatch.map((item) => item.skill),
+    ['Excel'],
+  )
+  // An excluded trait cannot become a hard match and raise the score either.
+  assert.equal(result.score, 99)
+  // Rejecting invented items forces the verdict to be rebuilt from the same
+  // displayed list, so it cannot name "Teliti".
+  assert.equal(result.verdict, 'Kamu sudah cocok di Excel untuk role ini.')
+  assert.doesNotMatch(skillPayload(result), /Teliti|practical implementation/i)
+})
+
+test('grouped hard and soft items are capped together and keep their citations', async () => {
+  const requirements = [
+    { id: 'r1', text: 'Build APIs with TypeScript', importance: 'required' as const },
+    { id: 'r2', text: 'Query data with SQL', importance: 'required' as const },
+    { id: 'r3', text: 'Analyze data with Python', importance: 'required' as const },
+    { id: 'r4', text: 'Negosiasi kontrak pengadaan', importance: 'required' as const },
+    { id: 'r5', text: 'Koordinasi tim produksi', importance: 'required' as const },
+    { id: 'r6', text: 'Use Kubernetes', importance: 'required' as const },
+    { id: 'r7', text: 'Use Terraform', importance: 'required' as const },
+    { id: 'r8', text: 'Koordinasi proyek konstruksi', importance: 'required' as const },
+    { id: 'r9', text: 'Use Golang', importance: 'required' as const },
+  ]
+  const { model } = createStubModel((_call, prompt) => {
+    const request = JSON.parse(prompt ?? '{}') as {
+      candidates?: { jobId: string }[]
+      job?: { id: string }
+    }
+    if (request.candidates)
+      return JSON.stringify({
+        candidates: request.candidates.map(({ jobId }) => ({
+          jobId,
+          sameField: true,
+          reason: 'sesuai bidang',
+        })),
+      })
+    if (request.job)
+      return JSON.stringify({
+        hardSkillMatch: [
+          {
+            label: 'TypeScript',
+            sourceRequirementIds: ['r1'],
+            evidenceIds: ['e1'],
+            evidenceQuote: 'TypeScript',
+          },
+          {
+            label: 'SQL',
+            sourceRequirementIds: ['r2'],
+            evidenceIds: ['e2'],
+            evidenceQuote: 'SQL',
+          },
+          {
+            label: 'Python',
+            sourceRequirementIds: ['r3'],
+            evidenceIds: ['e3'],
+            evidenceQuote: 'Python',
+          },
+        ],
+        softSkillMatch: [
+          {
+            label: 'Negosiasi kontrak pengadaan',
+            sourceRequirementIds: ['r4'],
+            evidenceIds: ['e4'],
+            evidenceQuote: 'Negosiasi kontrak pengadaan',
+          },
+          {
+            label: 'Koordinasi tim produksi',
+            sourceRequirementIds: ['r5'],
+            evidenceIds: ['e5'],
+            evidenceQuote: 'Koordinasi tim produksi',
+          },
+        ],
+        hardSkillGap: [
+          { label: 'Kubernetes', sourceRequirementIds: ['r6'], evidenceIds: [], evidenceQuote: '' },
+          { label: 'Terraform', sourceRequirementIds: ['r7'], evidenceIds: [], evidenceQuote: '' },
+        ],
+        softSkillGap: [
+          // Contradicts the verified TypeScript match; the match wins and this
+          // item must never make the same skill appear as both strength and gap.
+          { label: 'TypeScript', sourceRequirementIds: ['r1'], evidenceIds: [], evidenceQuote: '' },
+          {
+            label: 'Koordinasi proyek konstruksi',
+            sourceRequirementIds: ['r8'],
+            evidenceIds: [],
+            evidenceQuote: '',
+          },
+          { label: 'Golang', sourceRequirementIds: ['r9'], evidenceIds: [], evidenceQuote: '' },
+        ],
+        score: 60,
+        verdict:
+          'Kamu sudah cocok di TypeScript, SQL, Python, dan Negosiasi kontrak pengadaan, tapi Kubernetes dan Terraform masih perlu dipelajari.',
+      })
+    return JSON.stringify({ jobs: [] })
+  })
+  const pipeline = createRecommendJobsPipeline({
+    userId: 'fixture-user',
+    jobs: {
+      async findCandidates() {
+        return [
+          {
+            id: 'job-grouped',
+            title: 'Data Engineer',
+            company: 'Fictional Fixture Co',
+            fictional: true,
+            requirements,
+          } satisfies RecommendationJob,
+        ]
+      },
+    },
+    model: () => model,
+  })
+
+  const { output } = (await pipeline.run({
+    input: {
+      targetRole: 'Data Engineer',
+      experience: [],
+      additionalSkills: [
+        'TypeScript',
+        'SQL',
+        'Python',
+        'Negosiasi kontrak pengadaan',
+        'Koordinasi tim produksi',
+      ],
+    },
+  })) as { output: { jobs: ExplainedJobOutput[] } }
+
+  const result = output.jobs[0]!
+  // Hard matches come before soft matches, and both share the four-item cap.
+  assert.deepEqual(
+    result.hardSkillMatch.map((item) => item.skill),
+    ['TypeScript', 'SQL', 'Python'],
+  )
+  assert.deepEqual(
+    result.softSkillMatch.map((item) => item.skill),
+    ['Negosiasi kontrak pengadaan'],
+  )
+  assert.equal(result.strengthOverflow, 1)
+  // The same total cap applies across hard and soft gaps.
+  assert.deepEqual(
+    result.hardSkillGap.map((item) => item.skill),
+    ['Kubernetes', 'Terraform'],
+  )
+  assert.deepEqual(
+    result.softSkillGap.map((item) => item.skill),
+    ['Koordinasi proyek konstruksi'],
+  )
+  assert.equal(result.gapOverflow, 1)
+  // Flat compatibility lists are exactly the capped grouped lists.
+  assert.deepEqual(
+    result.strengths.map((item) => item.skill),
+    [...result.hardSkillMatch, ...result.softSkillMatch].map((item) => item.skill),
+  )
+  assert.deepEqual(
+    result.gaps.map((item) => item.skill),
+    [...result.hardSkillGap, ...result.softSkillGap].map((item) => item.skill),
+  )
+  // Match items keep the evidence that was checked, never a model paraphrase.
+  assert.deepEqual(result.hardSkillMatch[0], {
+    skill: 'TypeScript',
+    sourceRequirementIds: ['r1'],
+    evidenceIds: ['e1'],
+    evidenceQuote: 'TypeScript',
+  })
+  assert.equal(result.score, 60)
 })
 
 test('fragmented source requirements are rejected instead of becoming invented skills', async () => {

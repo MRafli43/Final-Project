@@ -13,14 +13,44 @@ const usage = {
   cacheCreationInputTokens: 0,
 }
 
-const assessment = {
-  requirementId: 'r1',
-  shortLabel: 'TypeScript APIs',
-  status: 'match' as const,
-  evidenceIds: ['e11'],
-  evidenceQuote: 'TypeScript',
-  explanation: 'Explicit evidence for this requirement.',
-  suggestedLearning: '',
+/** Offline response for either the relevance screen or the grouped assessment. */
+function fixtureResponse(prompt: string): string {
+  let parsed: {
+    candidates?: { jobId: string }[]
+    job?: { requirements: { id: string }[] }
+  }
+  try {
+    parsed = JSON.parse(prompt) as typeof parsed
+  } catch {
+    return JSON.stringify({ jobs: [] })
+  }
+  if (parsed.candidates)
+    return JSON.stringify({
+      candidates: parsed.candidates.map(({ jobId }) => ({
+        jobId,
+        sameField: true,
+        reason: 'sesuai bidang',
+      })),
+    })
+  if (parsed.job) {
+    const requirementId = parsed.job.requirements[0]?.id ?? 'r1'
+    return JSON.stringify({
+      hardSkillMatch: [
+        {
+          label: 'TypeScript',
+          sourceRequirementIds: [requirementId],
+          evidenceIds: ['e11'],
+          evidenceQuote: 'TypeScript',
+        },
+      ],
+      softSkillMatch: [],
+      hardSkillGap: [],
+      softSkillGap: [],
+      score: 100,
+      verdict: 'Kamu sudah cocok di TypeScript untuk role ini.',
+    })
+  }
+  return JSON.stringify({ jobs: [] })
 }
 
 /** Offline completion model that records the assessment prompt. */
@@ -44,7 +74,7 @@ function createCaptureModel(onPrompt: (prompt: string) => void): StreamingComple
         choice: [
           {
             type: 'text' as const,
-            text: JSON.stringify({ assessments: [assessment] }),
+            text: fixtureResponse(typeof prompt === 'string' ? prompt : '{}'),
           },
         ],
         usage,
@@ -177,9 +207,11 @@ test('retrieval query stays within budget while comparison receives the full pro
   // 1,900-character CV chunk that assessment receives.
   assert.equal(prompts[0]!.includes(chunks[0]!.slice(200, 260)), false)
 
-  const comparison = JSON.parse(prompts[1]!) as { evidence: { id: string; text: string }[] }
+  const comparison = JSON.parse(prompts[1]!) as {
+    candidateEvidence: { id: string; text: string }[]
+  }
   assert.deepEqual(
-    comparison.evidence.map((entry) => entry.text),
+    comparison.candidateEvidence.map((entry) => entry.text),
     [...chunks, ...additionalSkills],
   )
 })

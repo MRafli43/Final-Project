@@ -181,6 +181,17 @@ button {
 .assessment-group h4 {
   margin: 20px 0 8px;
 }
+.assessment-group h5 {
+  margin: 12px 0 6px;
+  color: #5b6678;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.skill-subgroup + .skill-subgroup {
+  margin-top: 12px;
+}
 .assessment-group ul {
   display: grid;
   gap: 12px;

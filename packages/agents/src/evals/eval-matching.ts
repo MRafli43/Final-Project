@@ -83,6 +83,7 @@ type MatchingInput = {
   expectedStatusJobId?: string
 }
 
+/** Requirement-level view rebuilt from the grouped lists for deterministic checks. */
 type MatchingAssessment = {
   requirementId: string
   requirementText: string
@@ -94,14 +95,26 @@ type MatchingAssessment = {
   suggestedLearning: string
 }
 
+type MatchingSkillItem = {
+  skill: string
+  sourceRequirementIds: string[]
+  evidenceIds: string[]
+  evidenceQuote: string
+}
+
 type MatchingJob = {
   id: string
   title: string
   company: string
   fictional: boolean
+  requirements: RecommendationJob['requirements']
   score: number
   strengths: Array<{ skill: string }>
   gaps: Array<{ skill: string; action: string }>
+  hardSkillMatch: MatchingSkillItem[]
+  softSkillMatch: MatchingSkillItem[]
+  hardSkillGap: MatchingSkillItem[]
+  softSkillGap: MatchingSkillItem[]
   verdict: string
   assessments: MatchingAssessment[]
 }
@@ -113,22 +126,22 @@ type MatchingOutput = {
   trace?: AgentTraceInfo
 }
 
-type PipelineAssessment = {
-  requirementId: string
-  status: AssessmentStatus
-  evidenceIds: string[]
-  evidenceQuote: string
-  explanation: string
-  suggestedLearning: string
-  requirement: { id: string; text: string; importance: 'required' | 'optional' }
+type PipelineSkillItem = {
+  skill: string
+  sourceRequirementIds: string[]
+  evidenceIds?: string[]
+  evidenceQuote?: string
 }
 
 type PipelineJob = RecommendationJob & {
-  assessments: PipelineAssessment[]
   score: number
+  verdict: string
+  hardSkillMatch: PipelineSkillItem[]
+  softSkillMatch: PipelineSkillItem[]
+  hardSkillGap: PipelineSkillItem[]
+  softSkillGap: PipelineSkillItem[]
   strengths: Array<{ skill: string }>
   gaps: Array<{ skill: string; action: string }>
-  verdict: string
 }
 
 type PipelineOutput = {
@@ -156,6 +169,45 @@ function adapterFor(keys: readonly FixtureJobKey[]): JobDataAdapter {
   }
 }
 
+/** Fill optional citations so eval metrics see one stable item shape. */
+function toMatchingSkillItem(item: PipelineSkillItem): MatchingSkillItem {
+  return {
+    skill: item.skill,
+    sourceRequirementIds: [...item.sourceRequirementIds],
+    evidenceIds: [...(item.evidenceIds ?? [])],
+    evidenceQuote: item.evidenceQuote ?? '',
+  }
+}
+
+/** Rebuild a requirement-level view from the grouped lists an answer returns. */
+function requirementAssessments(job: PipelineJob): MatchingAssessment[] {
+  const byId = new Map(job.requirements.map((requirement) => [requirement.id, requirement]))
+  const rows = new Map<string, MatchingAssessment>()
+  const add = (items: readonly PipelineSkillItem[], status: AssessmentStatus) => {
+    for (const item of items) {
+      for (const id of item.sourceRequirementIds) {
+        const requirement = byId.get(id)
+        if (!requirement || rows.has(id)) continue
+        rows.set(id, {
+          requirementId: id,
+          requirementText: requirement.text,
+          importance: requirement.importance,
+          status,
+          evidenceIds: [...(item.evidenceIds ?? [])],
+          evidenceQuote: item.evidenceQuote ?? '',
+          explanation: '',
+          suggestedLearning: '',
+        })
+      }
+    }
+  }
+  add(job.hardSkillMatch, 'match')
+  add(job.softSkillMatch, 'match')
+  add(job.hardSkillGap, 'missing_evidence')
+  add(job.softSkillGap, 'missing_evidence')
+  return [...rows.values()]
+}
+
 async function runMatching(
   input: MatchingInput,
   _testCase: EvalCase<MatchingInput, string>,
@@ -178,20 +230,16 @@ async function runMatching(
     title: job.title,
     company: job.company,
     fictional: job.fictional,
+    requirements: job.requirements,
     score: job.score,
     strengths: job.strengths,
     gaps: job.gaps,
+    hardSkillMatch: job.hardSkillMatch.map(toMatchingSkillItem),
+    softSkillMatch: job.softSkillMatch.map(toMatchingSkillItem),
+    hardSkillGap: job.hardSkillGap.map(toMatchingSkillItem),
+    softSkillGap: job.softSkillGap.map(toMatchingSkillItem),
     verdict: job.verdict,
-    assessments: job.assessments.map((assessment) => ({
-      requirementId: assessment.requirementId,
-      requirementText: assessment.requirement.text,
-      importance: assessment.requirement.importance,
-      status: assessment.status,
-      evidenceIds: assessment.evidenceIds,
-      evidenceQuote: assessment.evidenceQuote,
-      explanation: assessment.explanation,
-      suggestedLearning: assessment.suggestedLearning,
-    })),
+    assessments: requirementAssessments(job),
   }))
 
   const text = [
@@ -277,41 +325,48 @@ function containsExpected<const Name extends string>(name: Name) {
   })
 }
 
-/** Deterministic check that every score is recomputable from its assessments. */
+/** Deterministic check that the grouped lists, citations, and score agree. */
 const scoreConsistency = predicate<MatchingInput, MatchingOutput, string, 'score_consistency'>(
   'score_consistency',
   ({ output }) => {
     for (const job of output.jobs) {
-      const scoring = job.assessments.some((assessment) => assessment.importance === 'required')
-        ? job.assessments.filter((assessment) => assessment.importance === 'required')
-        : job.assessments
-      if (scoring.length === 0) {
-        return { pass: false, comment: `${job.id} has no assessable skill requirement` }
+      if (!Number.isFinite(job.score) || job.score < 0 || job.score > 100) {
+        return { pass: false, comment: `${job.id} has an out-of-range score` }
       }
-      const points = scoring.reduce(
-        (sum, assessment) =>
-          sum + (assessment.status === 'match' ? 1 : assessment.status === 'partial' ? 0.5 : 0),
-        0,
+      const requirementIds = new Set(job.requirements.map((requirement) => requirement.id))
+      const groups = [
+        ['hardSkillMatch', job.hardSkillMatch, 'match'],
+        ['softSkillMatch', job.softSkillMatch, 'match'],
+        ['hardSkillGap', job.hardSkillGap, 'gap'],
+        ['softSkillGap', job.softSkillGap, 'gap'],
+      ] as const
+      for (const [name, items, kind] of groups) {
+        for (const item of items) {
+          if (item.sourceRequirementIds.length === 0)
+            return { pass: false, comment: `${job.id} ${name} item cites no requirement` }
+          if (item.sourceRequirementIds.some((id) => !requirementIds.has(id)))
+            return { pass: false, comment: `${job.id} ${name} cites an unknown requirement` }
+          if (
+            kind === 'match' &&
+            (item.evidenceIds.length === 0 || item.evidenceQuote.length === 0)
+          )
+            return { pass: false, comment: `${job.id} ${name} item lacks cited CV evidence` }
+        }
+      }
+      if (job.hardSkillGap.length > 0 && job.score >= 100)
+        return { pass: false, comment: `${job.id} scores 100 despite a hard-skill gap` }
+      const matchLabels = new Set(
+        [...job.hardSkillMatch, ...job.softSkillMatch].map((item) => item.skill.toLowerCase()),
       )
-      const expectedScore = (points / scoring.length) * 100
-      if (Math.abs(expectedScore - job.score) > 1e-9) {
-        return {
-          pass: false,
-          comment: `${job.id} score ${job.score} does not equal ${expectedScore}`,
-        }
-      }
-      const strengthSkills = new Set(job.strengths.map((entry) => entry.skill.toLowerCase()))
-      for (const assessment of job.assessments) {
-        if (assessment.status === 'match') continue
-        if (strengthSkills.has(assessment.requirementText.toLowerCase())) {
-          return {
-            pass: false,
-            comment: `${job.id} shows an unmatched requirement as a strength`,
-          }
-        }
+      for (const item of [...job.hardSkillGap, ...job.softSkillGap]) {
+        if (matchLabels.has(item.skill.toLowerCase()))
+          return { pass: false, comment: `${job.id} shows ${item.skill} as both a match and a gap` }
       }
     }
-    return { pass: true, comment: 'Every score, strength, and gap is internally consistent.' }
+    return {
+      pass: true,
+      comment: 'Every grouped list, citation, and score is internally consistent.',
+    }
   },
 )
 
@@ -426,7 +481,7 @@ const cases: Array<EvalCase<MatchingInput, string>> = [
     metadata: { requiredPattern: 'match' },
   },
   {
-    id: 'partial-evidence',
+    id: 'gap-evidence',
     input: {
       prompt:
         'Assess this developer for the API Developer job. The only evidence is a small TypeScript script.',
@@ -442,12 +497,12 @@ const cases: Array<EvalCase<MatchingInput, string>> = [
         additionalSkills: ['TypeScript'],
       },
       jobKeys: ['api'],
-      expectedStatus: 'partial',
+      expectedStatus: 'missing_evidence',
       expectedStatusJobId: 'fixture-api',
     },
     expected:
-      'The answer reports partial evidence for the required TypeScript API requirement, explains the unresolved API-building gap, and does not call it a full match.',
-    metadata: { requiredPattern: 'partial' },
+      'The answer keeps the API-building requirement as a gap instead of calling the small TypeScript script a full match.',
+    metadata: { requiredPattern: 'gap|missing' },
   },
   {
     id: 'missing-evidence',
