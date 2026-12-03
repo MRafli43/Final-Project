@@ -9,3 +9,8 @@ dist/
 playwright-report/
 test-results/
 blob-report/
+data/*.db
+data/*.db-wal
+data/*.db-shm
+lens-postgres-backup.sql
+Todo.txt

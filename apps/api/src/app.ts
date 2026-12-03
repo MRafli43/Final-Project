@@ -1,19 +1,24 @@
 import { zValidator } from '@hono/zod-validator'
-import { createLogger } from '@kerja-woy/logger'
 import { Hono } from 'hono'
 import { logger as requestLogger } from 'hono/logger'
 import { z } from 'zod'
-
-const logger = createLogger('api')
+import { chat } from './routes/chat.js'
+import { cvRecommend } from './routes/cv-recommend.js'
+import { mcp } from './routes/mcp.js'
+import { recommend } from './routes/recommend.js'
 
 export const app = new Hono()
 
 app.use(
   '*',
-  requestLogger((message) => logger.info(message)),
+  requestLogger((message) => console.info(message)),
 )
 
 app.get('/api/health', (c) => c.json({ status: 'ok' }))
+app.route('/api/chat', chat)
+app.route('/api/recommend', recommend)
+app.route('/api/cv-recommend', cvRecommend)
+app.all('/mcp', mcp)
 
 app.get(
   '/api/hello',
@@ -25,6 +30,6 @@ app.get(
 )
 
 app.onError((error, c) => {
-  logger.error('Unhandled request error', error)
+  console.error('Unhandled request error', error)
   return c.json({ error: 'Internal server error' }, 500)
 })
