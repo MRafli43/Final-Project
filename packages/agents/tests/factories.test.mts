@@ -15,7 +15,7 @@ test('pipeline factory and tool share the same scoped empty-result workflow with
   const requests: string[] = []
   const jobs: JobDataAdapter = {
     findCandidates: async ({ userId, limit, abortSignal }) => {
-      assert.equal(limit, 3)
+      assert.equal(limit, 15)
       assert.ok(abortSignal)
       requests.push(userId)
       return []

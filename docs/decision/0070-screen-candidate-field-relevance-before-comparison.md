@@ -2,6 +2,13 @@
 
 Status: accepted
 
+Revised by
+[0083](0083-assess-each-job-once-and-derive-score-lists-and-verdict.md): the
+screen still runs once before per-job assessment. For a blank target role, a
+deterministic CV-anchor gate now runs first, and the model receives short CV
+evidence excerpts instead of only `additionalSkills`. A failed screen may keep
+only candidates that passed the deterministic gate and may never widen the pool.
+
 ## Context
 
 Semantic retrieval returns candidates by vector similarity, so a query for a

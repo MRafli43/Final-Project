@@ -63,6 +63,8 @@ export {
 export {
   createRecommendJobsTool,
   createFictionalJobDataAdapter,
+  levelCompatibility,
+  parseExperienceYears,
   RecommendationStageError,
   tagRecommendationStage,
   type JobDataAdapter,

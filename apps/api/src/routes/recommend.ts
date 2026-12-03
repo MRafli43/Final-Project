@@ -11,9 +11,9 @@ import { z } from 'zod'
 const developmentUserId = 'development-recommend-demo-user'
 
 /**
- * The pipeline caps itself at 80s. It makes one comparison call per job and then
- * one skills-explanation call for the whole result set, so the route leaves room
- * for both phases and aborts a little sooner.
+ * The pipeline caps itself at 80s. It makes one relevance-filter call and one
+ * bounded assessment call per job (with at most one repair), so the route aborts
+ * a little sooner than the internal backstop.
  */
 export const recommendationTimeoutMs = 75_000
 
@@ -33,6 +33,7 @@ const experienceSchema = z.strictObject({
 const bodySchema = z
   .strictObject({
     targetRole: z.string().trim().max(120).optional(),
+    level: z.enum(['junior', 'mid', 'senior']).optional(),
     experience: z.array(experienceSchema).max(10),
     additionalSkills: z.array(evidenceText).max(30),
   })

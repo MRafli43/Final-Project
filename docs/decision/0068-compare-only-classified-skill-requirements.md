@@ -2,6 +2,13 @@
 
 Status: accepted
 
+Further revised by
+[0083](0083-assess-each-job-once-and-derive-score-lists-and-verdict.md):
+requirements are normalized into atomic skill concepts before assessment, the
+weighted score formula below is replaced by required-skill coverage, and the
+model-supplied label and score are removed. The skill-only classification,
+experience notes, rejection, and quote-verification decisions still apply.
+
 Revised by [0071](0071-let-the-comparison-model-decide-the-displayed-score.md):
 the weighted formula below now produces the retained `computedScore`, while the
 comparison model decides the displayed `score`. The skill-only classification,

@@ -52,6 +52,16 @@ clearly mandatory qualifications heading. Preferred, a plus, and nice to have me
 do not upgrade these to required. Preserve the original meaning and language.
 Preserve all years, numbers, thresholds, units, and logical alternatives. In particular,
 "Java or C#" must remain one alternative requirement, not two mandatory skills.
+Return atomic qualifications. Split a list of distinct skills into one item per skill, for example
+"ERP and tax reporting" becomes separate ERP and tax-reporting items. Keep a single skill together
+with its purpose or tool, such as "APIs with TypeScript", and keep a logical alternative together,
+such as "Java or C#". Never emit a fragment, a bare connector, or wording that only repeats a
+category ("skills", "priorities", "numbers").
+Do not emit generic personality, attitude, work-style, work-condition, schedule, availability, or
+preference statements as qualifications. Wording such as teamwork, detail-oriented, able to work
+under pressure, onsite, willing to travel, shift work, or eager to learn is not an assessable skill.
+Education, certification, and years-of-experience qualifications may be extracted and kept as
+display-only context.
 Preserve qualifiers and their scope: a preference for a specific technology does not make
 that technology mandatory, even inside a required-qualifications section. For example,
 under a mandatory heading, "relational databases, preferably PostgreSQL" supports a
@@ -138,8 +148,8 @@ export async function extractJobRequirements(
     return { requirements: result.value, modelId: result.modelId }
   } catch (error) {
     // The run's hard request limit is not a job failure when this job sent nothing;
-  // the caller defers it. If a request was already sent, the job did fail.
-  if (error instanceof ModelRequestBudgetExhaustedError && requestsSent === 0) throw error
+    // the caller defers it. If a request was already sent, the job did fail.
+    if (error instanceof ModelRequestBudgetExhaustedError && requestsSent === 0) throw error
     // Do not attach SDK causes: provider errors can contain credentials or source payloads.
     if (deadline.aborted)
       throw new Error('Job requirement extraction timed out; no results returned')

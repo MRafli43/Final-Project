@@ -16,6 +16,7 @@ const experience = {
 
 const validBody = {
   targetRole: ' Backend Engineer ',
+  level: 'junior',
   experience: [experience],
   additionalSkills: [' TypeScript '],
 }
@@ -51,6 +52,7 @@ test('recommend rejects unknown keys, oversized fields, and missing evidence off
       { ...validBody, extra: true },
       { ...validBody, experience: [{ ...experience, extra: true }] },
       { ...validBody, targetRole: 'a'.repeat(121) },
+      { ...validBody, level: 'lead' },
       {
         ...validBody,
         experience: Array.from({ length: 11 }, () => experience),
@@ -96,6 +98,7 @@ test('recommend forwards trimmed input and returns the tool result unchanged', a
     assert.equal(calls.length, 1)
     assert.deepEqual(calls[0]!.input, {
       targetRole: 'Backend Engineer',
+      level: 'junior',
       experience: [
         {
           description: experience.description,

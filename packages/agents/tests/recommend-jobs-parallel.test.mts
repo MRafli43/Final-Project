@@ -21,11 +21,10 @@ const usage = {
 
 const input = { experience: [], additionalSkills: ['TypeScript'] }
 
-/** One assessment that satisfies the single requirement every fixture job shares. */
+/** One assessment that satisfies a single TypeScript requirement. */
 const assessment = {
   requirementId: 'r1',
-  shortLabel: 'TypeScript APIs',
-  kind: 'skill' as const,
+  shortLabel: 'TypeScript',
   status: 'match' as const,
   evidenceIds: ['e1'],
   evidenceQuote: 'TypeScript',
@@ -33,25 +32,23 @@ const assessment = {
   suggestedLearning: '',
 }
 
-/** A casual Bahasa Indonesia verdict returned with each comparison. */
-const verdict = 'Kamu sudah cocok dengan syarat ini; buktinya jelas dan cukup.'
-
 type ExplainedJobOutput = {
   id: string
   score: number
-  computedScore: number
-  scoreFallback: boolean
-  modelScoreRaw?: number
-  cappedBy: number | null
-  weightedPoints: number
-  totalWeights: number
-  explanationFallback: boolean
   strengths: { skill: string }[]
   gaps: { skill: string; action: string }[]
   experienceNotes: string[]
   reclassified?: boolean
   requirements: { id: string; text: string; importance: string; kind?: string }[]
-  assessments: { requirementId: string; status: string; kind: string; shortLabel: string }[]
+  assessments: {
+    requirementId: string
+    status: string
+    kind: string
+    shortLabel: string
+    evidenceQuote?: string
+    downgraded?: boolean
+    downgradeReason?: string
+  }[]
   verdict: string
 }
 
@@ -124,13 +121,62 @@ function createStubModel(respond: (call: number, prompt?: string) => string) {
   }
 }
 
-test('three candidates are compared in parallel and equal scores keep retrieval order', async () => {
+/**
+ * Offline model for the screen â†’ assess flow. It answers the relevance screen from
+ * the candidates in the prompt and returns one matched assessment per supplied
+ * skill requirement.
+ */
+function createCandidateModel(overrides: Partial<typeof assessment> = {}) {
+  return createStubModel((_call, prompt) => {
+    const request = JSON.parse(prompt ?? '{}') as {
+      candidates?: { jobId: string }[]
+      job?: { id: string; requirements: { id: string; text: string }[] }
+    }
+    if (request.candidates) {
+      return JSON.stringify({
+        candidates: request.candidates.map(({ jobId }) => ({
+          jobId,
+          sameField: true,
+          reason: 'sesuai bidang',
+        })),
+      })
+    }
+    if (request.job) {
+      return JSON.stringify({
+        assessments: request.job.requirements.map((requirement) => ({
+          ...assessment,
+          ...overrides,
+          requirementId: requirement.id,
+          shortLabel: requirement.text,
+          evidenceQuote: 'TypeScript',
+        })),
+      })
+    }
+    return JSON.stringify({ jobs: [] })
+  })
+}
+
+test('three candidates are assessed in parallel and equal scores keep retrieval order', async () => {
   // Deliberately not alphabetical: an ID tie-break would reorder these.
   const retrieved = ['job-c', 'job-a', 'job-b']
   let requestedLimit: number | undefined
-  const { model, stats } = createStubModel(() =>
-    JSON.stringify({ assessments: [assessment], verdict }),
-  )
+  const { model, stats } = createStubModel((_call, prompt) => {
+    const request = JSON.parse(prompt ?? '{}') as {
+      candidates?: { jobId: string }[]
+      job?: { id: string; requirements: { id: string }[] }
+    }
+    if (request.candidates) {
+      return JSON.stringify({
+        candidates: request.candidates.map(({ jobId }) => ({
+          jobId,
+          sameField: true,
+          reason: 'sesuai bidang',
+        })),
+      })
+    }
+    if (request.job) return JSON.stringify({ assessments: [assessment] })
+    return JSON.stringify({ jobs: [] })
+  })
   const pipeline = createRecommendJobsPipeline({
     userId: 'fixture-user',
     jobs: adapterReturning(retrieved, (limit) => {
@@ -143,11 +189,11 @@ test('three candidates are compared in parallel and equal scores keep retrieval 
     output: { jobs: { id: string; score: number }[] }
   }
 
-  assert.equal(requestedLimit, 3)
-  // One relevance screen, three parallel comparisons, one skills explainer,
-  // and one verdict call.
-  assert.equal(stats().calls, 6)
-  // Sequential comparisons would never overlap; all three were in flight together.
+  assert.equal(requestedLimit, 15)
+  // One relevance screen and three parallel per-job assessments; no later
+  // explainer or verdict call may pick a different fact set.
+  assert.equal(stats().calls, 4)
+  // Sequential assessments would never overlap; all three were in flight together.
   assert.equal(stats().maxActive, 3)
   assert.deepEqual(
     output.jobs.map((entry) => entry.score),
@@ -159,8 +205,368 @@ test('three candidates are compared in parallel and equal scores keep retrieval 
   )
 })
 
+test('repeated runs with the same candidates and model keep the same order and scores', async () => {
+  const retrieved = ['job-c', 'job-a', 'job-b']
+  const { model } = createCandidateModel()
+  const pipeline = createRecommendJobsPipeline({
+    userId: 'fixture-user',
+    jobs: adapterReturning(retrieved),
+    model: () => model,
+  })
+
+  const summarize = (run: unknown) => {
+    const { output } = run as {
+      output: { jobs: { id: string; score: number; strengths: unknown; gaps: unknown }[] }
+    }
+    return output.jobs.map(({ id, score, strengths, gaps }) => ({ id, score, strengths, gaps }))
+  }
+
+  const first = summarize(await pipeline.run({ input }))
+  const second = summarize(await pipeline.run({ input }))
+  assert.deepEqual(second, first)
+})
+
+test('relevance output order does not reorder the retrieval pool', async () => {
+  const retrieved = ['job-c', 'job-a', 'job-b']
+  const { model } = createStubModel((_call, prompt) => {
+    const request = JSON.parse(prompt ?? '{}') as {
+      candidates?: { jobId: string }[]
+      job?: { id: string }
+    }
+    if (request.candidates) {
+      // Deliberately reversed: candidates are matched by jobId, not position.
+      return JSON.stringify({
+        candidates: [...request.candidates].reverse().map(({ jobId }) => ({
+          jobId,
+          sameField: true,
+          reason: 'sesuai bidang',
+        })),
+      })
+    }
+    if (request.job) return JSON.stringify({ assessments: [assessment] })
+    return JSON.stringify({ jobs: [] })
+  })
+  const pipeline = createRecommendJobsPipeline({
+    userId: 'fixture-user',
+    jobs: adapterReturning(retrieved),
+    model: () => model,
+  })
+
+  const { output } = (await pipeline.run({ input })) as { output: { jobs: { id: string }[] } }
+  assert.deepEqual(
+    output.jobs.map((entry) => entry.id),
+    retrieved,
+  )
+})
+
+test('a junior search excludes explicit senior and leadership titles', async () => {
+  const candidates = [
+    { ...job('job-senior'), title: 'Senior Backend Engineer' },
+    { ...job('job-manager'), title: 'Engineering Manager' },
+    { ...job('job-lead'), title: 'Lead Platform Engineer' },
+    { ...job('job-plain'), title: 'Backend Engineer' },
+  ]
+  const { model } = createCandidateModel()
+  const pipeline = createRecommendJobsPipeline({
+    userId: 'fixture-user',
+    jobs: {
+      async findCandidates() {
+        return candidates
+      },
+    },
+    model: () => model,
+  })
+
+  const { output } = (await pipeline.run({ input: { ...input, level: 'junior' } })) as {
+    output: { jobs: { id: string }[]; rejectedJobs: { id: string; reason: string }[] }
+  }
+
+  assert.deepEqual(
+    output.jobs.map((entry) => entry.id),
+    ['job-plain'],
+  )
+  assert.deepEqual(
+    output.rejectedJobs.map((entry) => entry.id),
+    ['job-senior', 'job-manager', 'job-lead'],
+  )
+})
+
+test('a junior search keeps a title that does not clearly name seniority', async () => {
+  const candidates = [
+    { ...job('job-open'), title: 'Backend Engineer (Open Level)' },
+    // "Staffing" must not match the whole-word "staff" rule.
+    { ...job('job-staffing'), title: 'Staffing Coordinator' },
+  ]
+  const { model } = createCandidateModel()
+  const pipeline = createRecommendJobsPipeline({
+    userId: 'fixture-user',
+    jobs: {
+      async findCandidates() {
+        return candidates
+      },
+    },
+    model: () => model,
+  })
+
+  const { output } = (await pipeline.run({ input: { ...input, level: 'junior' } })) as {
+    output: { jobs: { id: string }[] }
+  }
+
+  assert.deepEqual(
+    output.jobs.map((entry) => entry.id),
+    ['job-open', 'job-staffing'],
+  )
+})
+
+/** Offline model that answers every supplied skill requirement. */
+function createLevelModel() {
+  return createStubModel((_call, prompt) => {
+    const request = JSON.parse(prompt ?? '{}') as {
+      candidates?: { jobId: string }[]
+      job?: { id: string; requirements: { id: string }[] }
+    }
+    if (request.candidates) {
+      return JSON.stringify({
+        candidates: request.candidates.map(({ jobId }) => ({
+          jobId,
+          sameField: true,
+          reason: 'sesuai bidang',
+        })),
+      })
+    }
+    if (request.job) {
+      return JSON.stringify({
+        assessments: request.job.requirements.map((requirement) => ({
+          ...assessment,
+          requirementId: requirement.id,
+          shortLabel: 'Relevant skill',
+        })),
+      })
+    }
+    return JSON.stringify({ jobs: [] })
+  })
+}
+
+/** A job with one level-evidence requirement and one assessable skill. */
+function levelJob(id: string, title: string, levelEvidence: string): RecommendationJob {
+  return {
+    id,
+    title,
+    company: 'Fictional Fixture Co',
+    fictional: true,
+    requirements: [
+      { id: 'r1', text: levelEvidence, importance: 'required' },
+      { id: 'r2', text: 'Build APIs with TypeScript', importance: 'required' },
+    ],
+  }
+}
+
+function pipelineForLevels(candidates: RecommendationJob[]) {
+  const { model } = createLevelModel()
+  return createRecommendJobsPipeline({
+    userId: 'fixture-user',
+    jobs: {
+      async findCandidates() {
+        return candidates
+      },
+    },
+    model: () => model,
+  })
+}
+
+type LevelOutput = {
+  jobs: { id: string }[]
+  rejectedJobs: { id: string; reason: string }[]
+}
+
+test('a Finance Director requiring 10-15 years is Mid-ineligible and Senior-eligible', async () => {
+  const pipeline = pipelineForLevels([
+    levelJob('job-director', 'Finance Director', '10-15 years of experience in corporate finance'),
+  ])
+
+  const mid = (await pipeline.run({ input: { ...input, level: 'mid' } })) as {
+    output: LevelOutput
+  }
+  assert.deepEqual(mid.output.jobs, [])
+  assert.match(mid.output.rejectedJobs[0]!.reason, /experience requirement/)
+
+  const senior = (await pipeline.run({ input: { ...input, level: 'senior' } })) as {
+    output: LevelOutput
+  }
+  assert.deepEqual(
+    senior.output.jobs.map((entry) => entry.id),
+    ['job-director'],
+  )
+})
+
+test('Junior, Mid, and Senior boundaries keep only the matching job', async () => {
+  const pipeline = pipelineForLevels([
+    levelJob('job-2', 'Accountant', '2 years of experience'),
+    levelJob('job-5', 'Accountant', '5 years of experience'),
+    levelJob('job-6', 'Accountant', '6 years of experience'),
+  ])
+
+  const junior = (await pipeline.run({ input: { ...input, level: 'junior' } })) as {
+    output: LevelOutput
+  }
+  const mid = (await pipeline.run({ input: { ...input, level: 'mid' } })) as {
+    output: LevelOutput
+  }
+  const senior = (await pipeline.run({ input: { ...input, level: 'senior' } })) as {
+    output: LevelOutput
+  }
+
+  assert.deepEqual(
+    junior.output.jobs.map((entry) => entry.id),
+    ['job-2'],
+  )
+  assert.deepEqual(
+    mid.output.jobs.map((entry) => entry.id),
+    ['job-5'],
+  )
+  assert.deepEqual(
+    senior.output.jobs.map((entry) => entry.id),
+    ['job-6'],
+  )
+})
+
+test('an entry-level intern role is excluded for Senior', async () => {
+  const pipeline = pipelineForLevels([{ ...job('job-intern'), title: 'Finance Intern' }])
+  const { output } = (await pipeline.run({ input: { ...input, level: 'senior' } })) as {
+    output: LevelOutput
+  }
+
+  assert.deepEqual(output.jobs, [])
+  assert.match(output.rejectedJobs[0]!.reason, /title/)
+})
+
+test('an ambiguous title stays eligible at every selected level', async () => {
+  const pipeline = pipelineForLevels([{ ...job('job-staff'), title: 'Staff Accountant' }])
+
+  for (const level of ['junior', 'mid', 'senior'] as const) {
+    const { output } = (await pipeline.run({ input: { ...input, level } })) as {
+      output: LevelOutput
+    }
+    assert.deepEqual(
+      output.jobs.map((entry) => entry.id),
+      ['job-staff'],
+      level,
+    )
+  }
+})
+
+test('conflicting title and experience are rejected at every level', async () => {
+  const pipeline = pipelineForLevels([
+    levelJob('job-conflict', 'Finance Director', '3 years of experience'),
+  ])
+
+  for (const level of ['junior', 'mid', 'senior'] as const) {
+    const { output } = (await pipeline.run({ input: { ...input, level } })) as {
+      output: LevelOutput
+    }
+    assert.deepEqual(output.jobs, [], level)
+    assert.match(output.rejectedJobs[0]!.reason, /conflicting title and experience/, level)
+  }
+})
+
+test('the selected level reaches retrieval and filtering before model assessment', async () => {
+  let seenLevel: string | undefined
+  let comparisonCalls = 0
+  const { model } = createStubModel((_call, prompt) => {
+    const request = JSON.parse(prompt ?? '{}') as {
+      candidates?: { jobId: string }[]
+      job?: { id: string }
+    }
+    if (request.candidates) {
+      return JSON.stringify({
+        candidates: request.candidates.map(({ jobId }) => ({
+          jobId,
+          sameField: true,
+          reason: 'sesuai bidang',
+        })),
+      })
+    }
+    if (request.job) {
+      comparisonCalls++
+      return JSON.stringify({ assessments: [assessment] })
+    }
+    return JSON.stringify({ jobs: [] })
+  })
+  const pipeline = createRecommendJobsPipeline({
+    userId: 'fixture-user',
+    jobs: {
+      async findCandidates({ level }) {
+        seenLevel = level
+        return [
+          { ...job('job-senior'), title: 'Senior Backend Engineer' },
+          { ...job('job-plain'), title: 'Backend Engineer' },
+        ]
+      },
+    },
+    model: () => model,
+  })
+
+  const { output } = (await pipeline.run({ input: { ...input, level: 'junior' } })) as {
+    output: { jobs: { id: string }[] }
+  }
+
+  assert.equal(seenLevel, 'junior')
+  // The excluded title never reaches the comparison model.
+  assert.equal(comparisonCalls, 1)
+  assert.deepEqual(
+    output.jobs.map((entry) => entry.id),
+    ['job-plain'],
+  )
+})
+
+test('retrieval, assessment, and display limits are independent', async () => {
+  const retrieved = Array.from({ length: 12 }, (_, index) => `job-${index + 1}`)
+  let requestedLimit: number | undefined
+  const { model, stats } = createCandidateModel()
+  const pipeline = createRecommendJobsPipeline({
+    userId: 'fixture-user',
+    jobs: adapterReturning(retrieved, (limit) => {
+      requestedLimit = limit
+    }),
+    model: () => model,
+  })
+
+  const { output } = (await pipeline.run({ input })) as {
+    output: { jobs: { id: string }[] }
+  }
+
+  assert.equal(requestedLimit, 15)
+  // One relevance screen and five per-job assessments.
+  assert.equal(stats().calls, 6)
+  assert.equal(output.jobs.length, 3)
+  assert.deepEqual(
+    output.jobs.map((entry) => entry.id),
+    ['job-1', 'job-2', 'job-3'],
+  )
+})
+
+test('a small candidate pool returns fewer than three jobs without filling slots', async () => {
+  const retrieved = ['job-a', 'job-b']
+  const { model } = createCandidateModel()
+  const pipeline = createRecommendJobsPipeline({
+    userId: 'fixture-user',
+    jobs: adapterReturning(retrieved),
+    model: () => model,
+  })
+
+  const { output } = (await pipeline.run({ input })) as {
+    output: { jobs: { id: string }[] }
+  }
+
+  assert.deepEqual(
+    output.jobs.map((entry) => entry.id),
+    retrieved,
+  )
+  assert.equal(output.jobs.length, 2)
+})
+
 test('each job is labelled by its own fictional flag and stored results are marked stale-prone', async () => {
-  const { model } = createStubModel(() => JSON.stringify({ assessments: [assessment], verdict }))
+  const { model } = createStubModel(() => JSON.stringify({ assessments: [assessment] }))
   const pipeline = createRecommendJobsPipeline({
     userId: 'fixture-user',
     jobs: {
@@ -195,39 +601,47 @@ test('each job is labelled by its own fictional flag and stored results are mark
   assert.match(fixture.dataNotice, /fictional/i)
 })
 
-test('a failed comparison returns no partial recommendations', async () => {
-  const { model, stats } = createStubModel((call) => {
-    if (call === 2) throw new Error('provider exploded with private payload')
-    return JSON.stringify({ assessments: [assessment], verdict })
+test('one failed assessment skips only that job and keeps valid recommendations', async () => {
+  const { model } = createStubModel((_call, prompt) => {
+    const request = JSON.parse(prompt ?? '{}') as {
+      candidates?: { jobId: string }[]
+      job?: { id: string }
+    }
+    if (request.candidates) {
+      return JSON.stringify({
+        candidates: request.candidates.map(({ jobId }) => ({
+          jobId,
+          sameField: true,
+          reason: 'sesuai bidang',
+        })),
+      })
+    }
+    if (request.job?.id === 'job-2') throw new Error('provider exploded with private payload')
+    return JSON.stringify({ assessments: [assessment] })
   })
-  const tool = createRecommendJobsTool({
+  const pipeline = createRecommendJobsPipeline({
     userId: 'fixture-user',
     jobs: adapterReturning(['job-1', 'job-2', 'job-3']),
     model: () => model,
   })
 
-  await assert.rejects(
-    () => tool.call(input),
-    (error: Error) => {
-      assert.equal(
-        error.message,
-        'Job recommendation comparison failed; no recommendations returned',
-      )
-      // The cause is attached for diagnostics but never rendered into the message.
-      assert.doesNotMatch(error.message, /private payload/)
-      return true
-    },
+  const { output } = (await pipeline.run({ input })) as {
+    output: { jobs: { id: string }[]; rejectedJobs: { id: string; reason: string }[] }
+  }
+
+  assert.deepEqual(
+    output.jobs.map((job) => job.id),
+    ['job-1', 'job-3'],
   )
-  assert.ok(stats().calls >= 2)
+  assert.deepEqual(output.rejectedJobs, [{ id: 'job-2', reason: 'assessment unavailable' }])
+  assert.doesNotMatch(JSON.stringify(output), /private payload/)
 })
 
-test('malformed comparison output is reported as invalid model output, not a request failure', async () => {
-  // An assessment for an unknown requirement fails coverage validation.
+test('when every eligible assessment is malformed the tool returns a controlled error', async () => {
+  // An assessment for an unknown requirement fails coverage validation on both
+  // bounded attempts, so no job survives to produce a card.
   const { model } = createStubModel(() =>
-    JSON.stringify({
-      assessments: [{ ...assessment, requirementId: 'not-a-requirement' }],
-      verdict,
-    }),
+    JSON.stringify({ assessments: [{ ...assessment, requirementId: 'not-a-requirement' }] }),
   )
   const tool = createRecommendJobsTool({
     userId: 'fixture-user',
@@ -241,32 +655,22 @@ test('malformed comparison output is reported as invalid model output, not a req
   )
 })
 
-test('comparison adds labels and kinds while retaining the weighted computed score', async () => {
+test('assessment labels are grounded and optional gaps do not lower the score', async () => {
   const optionalAssessment = {
     requirementId: 'r2',
     shortLabel: 'Docker',
-    kind: 'skill' as const,
     status: 'missing_evidence' as const,
     evidenceIds: [],
     evidenceQuote: '',
     explanation: 'No explicit evidence of Docker was supplied.',
     suggestedLearning: 'Coba satu proyek kecil dengan Docker.',
   }
-  const modelVerdict = 'Kamu sudah kuat di TypeScript untuk role ini.'
-  const { model } = createStubModel((call, prompt) => {
-    // The verdict call receives the filtered strengths/gaps, not assessments.
-    if (prompt?.includes('"strengths"')) {
-      return JSON.stringify({
-        jobs: [{ jobId: 'job-with-optional-skill', verdict: modelVerdict }],
-      })
+  const { model } = createStubModel((_call, prompt) => {
+    const request = JSON.parse(prompt ?? '{}') as { job?: { id: string } }
+    if (request.job) {
+      return JSON.stringify({ assessments: [assessment, optionalAssessment] })
     }
-    return JSON.stringify({
-      assessments: [
-        { ...assessment, shortLabel: 'TypeScript APIs', kind: 'skill' as const },
-        optionalAssessment,
-      ],
-      verdict: modelVerdict,
-    })
+    return JSON.stringify({ jobs: [] })
   })
   const pipeline = createRecommendJobsPipeline({
     userId: 'fixture-user',
@@ -293,40 +697,36 @@ test('comparison adds labels and kinds while retaining the weighted computed sco
     output: {
       jobs: {
         score: number
-        computedScore: number
-        scoreFallback: boolean
-        weightedPoints: number
-        totalWeights: number
         verdict: string
+        strengths: { skill: string }[]
+        gaps: { skill: string; action: string }[]
         assessments: { requirementId: string; shortLabel: string; kind: string }[]
       }[]
     }
   }
 
   const result = output.jobs[0]!
-  assert.equal(result.verdict, modelVerdict)
-  assert.match(result.verdict, /\bkamu\b/i)
-  assert.ok(result.verdict.split(/[.!?]+/u).filter((part) => part.trim().length > 0).length <= 2)
-  // Required match = 2 points; optional missing evidence adds 1 weight, 0 points.
-  assert.equal(result.weightedPoints, 2)
-  assert.equal(result.totalWeights, 3)
-  assert.equal(result.computedScore, (2 / 3) * 100)
-  // No model score in this fixture, so the display score falls back to computed.
-  assert.equal(result.score, result.computedScore)
-  assert.equal(result.scoreFallback, true)
+  // Score is required coverage: one required match, optional missing is ignored.
+  assert.equal(result.score, 100)
+  assert.deepEqual(
+    result.strengths.map((strength) => strength.skill),
+    ['TypeScript'],
+  )
+  assert.deepEqual(result.gaps, [])
+  // The verdict is rebuilt from exactly the displayed lists.
+  assert.equal(result.verdict, 'Kamu sudah cocok di TypeScript untuk role ini.')
 
   const byId = new Map(result.assessments.map((entry) => [entry.requirementId, entry]))
-  assert.equal(byId.get('r1')!.shortLabel, 'TypeScript APIs')
+  assert.equal(byId.get('r1')!.shortLabel, 'TypeScript')
   assert.equal(byId.get('r1')!.kind, 'skill')
   assert.equal(byId.get('r2')!.shortLabel, 'Docker')
   assert.equal(byId.get('r2')!.kind, 'skill')
 })
 
-test('an invented evidence quote is downgraded and lowers the computed score', async () => {
+test('an invented evidence quote is downgraded and lowers the score', async () => {
   const invented = {
-    requirementId: 'r1',
+    requirementId: 'r2',
     shortLabel: 'Cloud platforms',
-    kind: 'skill' as const,
     status: 'match' as const,
     evidenceIds: ['e1'],
     // The profile only contains 'TypeScript'.
@@ -334,12 +734,25 @@ test('an invented evidence quote is downgraded and lowers the computed score', a
     explanation: 'Claims cloud platform experience.',
     suggestedLearning: '',
   }
-  const { model } = createStubModel(() =>
-    JSON.stringify({ assessments: [invented], modelScore: 40, verdict }),
-  )
+  const { model } = createStubModel(() => JSON.stringify({ assessments: [assessment, invented] }))
   const pipeline = createRecommendJobsPipeline({
     userId: 'fixture-user',
-    jobs: adapterReturning(['job-cloud']),
+    jobs: {
+      async findCandidates() {
+        return [
+          {
+            id: 'job-cloud',
+            title: 'Fictional Cloud Role',
+            company: 'Fictional Fixture Co',
+            fictional: true,
+            requirements: [
+              { id: 'r1', text: 'Build APIs with TypeScript', importance: 'required' },
+              { id: 'r2', text: 'Deploy services on AWS', importance: 'required' },
+            ],
+          } satisfies RecommendationJob,
+        ]
+      },
+    },
     model: () => model,
   })
 
@@ -347,10 +760,7 @@ test('an invented evidence quote is downgraded and lowers the computed score', a
     output: {
       jobs: {
         score: number
-        computedScore: number
-        scoreFallback: boolean
-        modelScoreRaw?: number
-        cappedBy: number | null
+        gaps: { skill: string; action: string }[]
         assessments: {
           requirementId: string
           status: string
@@ -364,66 +774,29 @@ test('an invented evidence quote is downgraded and lowers the computed score', a
   }
 
   const result = output.jobs[0]!
-  const assessment = result.assessments[0]!
-  assert.equal(assessment.status, 'missing_evidence')
-  assert.deepEqual(assessment.evidenceIds, [])
-  assert.equal(assessment.evidenceQuote, '')
-  assert.equal(assessment.downgraded, true)
-  assert.equal(assessment.downgradeReason, 'quote not found in profile')
-  // The single required requirement no longer has valid evidence. More than half
-  // of the required skills are missing, so the deterministic cap lowers the raw
-  // model score from 40 to 35.
-  assert.equal(result.computedScore, 0)
-  assert.equal(result.modelScoreRaw, 40)
-  assert.equal(result.score, 35)
-  assert.equal(result.cappedBy, 35)
-  assert.equal(result.scoreFallback, false)
+  const unsupported = result.assessments.find((entry) => entry.requirementId === 'r2')!
+  assert.equal(unsupported.status, 'missing_evidence')
+  assert.deepEqual(unsupported.evidenceIds, [])
+  assert.equal(unsupported.evidenceQuote, '')
+  assert.equal(unsupported.downgraded, true)
+  assert.equal(unsupported.downgradeReason, 'quote not found in cited evidence')
+  // One of two required skills is matched: the unsupported claim cannot raise it,
+  // and the card names the resulting required gap.
+  assert.equal(result.score, 50)
+  assert.deepEqual(
+    result.gaps.map((gap) => gap.skill),
+    ['AWS'],
+  )
 })
 
-test('an omitted job in the skills explainer falls back deterministically', async () => {
-  const { model } = createStubModel((call) => {
-    if (call <= 3) return JSON.stringify({ assessments: [assessment], verdict })
-    return JSON.stringify({
-      jobs: [
-        {
-          jobId: 'job-1',
-          strengths: [{ skill: 'TypeScript' }],
-          gaps: [],
-          verdict: 'Kamu cocok untuk role ini.',
-        },
-      ],
-    })
-  })
-  const pipeline = createRecommendJobsPipeline({
-    userId: 'fixture-user',
-    jobs: adapterReturning(['job-1', 'job-2']),
-    model: () => model,
-  })
-
-  const { output } = (await pipeline.run({ input })) as {
-    output: { jobs: ExplainedJobOutput[] }
-  }
-
-  const byId = new Map(output.jobs.map((job) => [job.id, job]))
-  const omitted = byId.get('job-2')!
-  assert.equal(omitted.explanationFallback, true)
-  // Fallback only reads validated assessments: the matched requirement becomes a strength.
-  assert.deepEqual(omitted.strengths, [{ skill: 'TypeScript APIs' }])
-  assert.deepEqual(omitted.gaps, [])
-  // The verdict is rebuilt from the same filtered lists, so it names only the
-  // displayed strength instead of the comparison's raw verdict.
-  assert.equal(omitted.verdict, 'Kamu sudah cocok di TypeScript APIs untuk role ini.')
-
-  const explained = byId.get('job-1')!
-  assert.equal(explained.explanationFallback, false)
-  assert.deepEqual(explained.strengths, [{ skill: 'TypeScript' }])
-})
-
-test('a schema-invalid skills explanation falls back instead of failing the request', async () => {
-  const { model } = createStubModel((call) => {
-    if (call === 2) return JSON.stringify({ assessments: [assessment], verdict })
-    // Missing strengths, gaps, and verdict.
-    return JSON.stringify({ jobs: [{ jobId: 'job-1' }] })
+test('one bounded repair follows a malformed assessment answer', async () => {
+  const { model, stats } = createStubModel((call, prompt) => {
+    const request = JSON.parse(prompt ?? '{}') as { job?: { id: string } }
+    // 1 = relevance screen, 2 = malformed first attempt, 3 = repaired answer.
+    if (call === 2 && request.job) {
+      return JSON.stringify({ assessments: [{ ...assessment, requirementId: 'unknown' }] })
+    }
+    return JSON.stringify({ assessments: [assessment] })
   })
   const pipeline = createRecommendJobsPipeline({
     userId: 'fixture-user',
@@ -435,28 +808,16 @@ test('a schema-invalid skills explanation falls back instead of failing the requ
     output: { jobs: ExplainedJobOutput[] }
   }
 
-  const result = output.jobs[0]!
-  assert.equal(result.explanationFallback, true)
-  assert.deepEqual(result.strengths, [{ skill: 'TypeScript APIs' }])
-  assert.deepEqual(result.gaps, [])
-  // The verdict fallback is built from the deterministic strength list.
-  assert.equal(result.verdict, 'Kamu sudah cocok di TypeScript APIs untuk role ini.')
+  assert.equal(stats().calls, 3)
+  assert.deepEqual(
+    output.jobs[0]!.strengths.map((strength) => strength.skill),
+    ['TypeScript'],
+  )
+  assert.equal(output.jobs[0]!.score, 100)
 })
 
-test('personality requirements are dropped from comparison and output', async () => {
-  const { model } = createStubModel((call) => {
-    if (call === 2) return JSON.stringify({ assessments: [assessment], verdict })
-    return JSON.stringify({
-      jobs: [
-        {
-          jobId: 'job-personality',
-          strengths: [{ skill: 'TypeScript' }, { skill: 'Teamwork' }],
-          gaps: [{ skill: 'Communication', action: 'Latih komunikasi.' }],
-          verdict: 'Kamu sudah kuat di TypeScript untuk role ini.',
-        },
-      ],
-    })
-  })
+test('personality requirements are dropped from assessment and output', async () => {
+  const { model } = createStubModel(() => JSON.stringify({ assessments: [assessment] }))
   const pipeline = createRecommendJobsPipeline({
     userId: 'fixture-user',
     jobs: {
@@ -483,7 +844,6 @@ test('personality requirements are dropped from comparison and output', async ()
   }
 
   const result = output.jobs[0]!
-  assert.equal(result.explanationFallback, false)
   assert.deepEqual(result.experienceNotes, [])
   assert.deepEqual(
     result.requirements.map((requirement) => requirement.id),
@@ -493,40 +853,24 @@ test('personality requirements are dropped from comparison and output', async ()
     result.assessments.map((assessment) => assessment.requirementId),
     ['r1'],
   )
-  assert.deepEqual(result.strengths, [{ skill: 'TypeScript' }])
+  assert.deepEqual(
+    result.strengths.map((strength) => strength.skill),
+    ['TypeScript'],
+  )
   assert.deepEqual(result.gaps, [])
   // The dropped requirement is absent from the whole job payload.
   assert.doesNotMatch(JSON.stringify(result), /Teamwork|Communication/i)
 })
 
 test('a skill-classified personality requirement is reclassified out of every section', async () => {
-  const personalityAssessment = {
-    requirementId: 'r2',
-    shortLabel: 'Master data',
-    kind: 'skill' as const,
-    status: 'missing_evidence' as const,
-    evidenceIds: [],
-    evidenceQuote: '',
-    explanation: 'No explicit evidence of this trait was supplied.',
-    suggestedLearning: '',
-  }
   const { model } = createStubModel((call) => {
     if (call === 1)
       return JSON.stringify({
         candidates: [{ jobId: 'job-reclassified', sameField: true, reason: 'sesuai bidang' }],
       })
-    if (call === 2)
-      return JSON.stringify({ assessments: [assessment, personalityAssessment], verdict })
-    return JSON.stringify({
-      jobs: [
-        {
-          jobId: 'job-reclassified',
-          strengths: [{ skill: 'TypeScript' }],
-          gaps: [{ skill: 'Enjoys diving into master data', action: 'Latih kebiasaan ini.' }],
-          verdict,
-        },
-      ],
-    })
+    // Only the remaining skill requirement is sent, so any assessment for the
+    // dropped personality requirement would fail coverage validation.
+    return JSON.stringify({ assessments: [assessment] })
   })
   const pipeline = createRecommendJobsPipeline({
     userId: 'fixture-user',
@@ -570,39 +914,30 @@ test('a skill-classified personality requirement is reclassified out of every se
     result.assessments.map((entry) => entry.requirementId),
     ['r1'],
   )
-  assert.deepEqual(result.strengths, [{ skill: 'TypeScript' }])
+  assert.deepEqual(
+    result.strengths.map((strength) => strength.skill),
+    ['TypeScript'],
+  )
   assert.deepEqual(result.gaps, [])
-  // Only the remaining skill requirement contributes to the weighted arithmetic.
-  assert.equal(result.totalWeights, 2)
+  // Only the remaining skill requirement contributes to the score.
+  assert.equal(result.score, 100)
   // Neither the requirement text nor its short label survives anywhere.
   assert.doesNotMatch(JSON.stringify(result), /Enjoys diving into master data|Master data/i)
 })
 
-test('the skills explainer never changes the model or computed score', async () => {
+test('the score counts required coverage, not optional gaps', async () => {
   const optionalGap = {
     requirementId: 'r2',
     shortLabel: 'Docker',
-    kind: 'skill' as const,
     status: 'missing_evidence' as const,
     evidenceIds: [],
     evidenceQuote: '',
     explanation: 'No explicit evidence of Docker was supplied.',
     suggestedLearning: 'Coba satu proyek kecil dengan Docker.',
   }
-  const { model } = createStubModel((call) => {
-    if (call === 2)
-      return JSON.stringify({ assessments: [assessment, optionalGap], modelScore: 81, verdict })
-    return JSON.stringify({
-      jobs: [
-        {
-          jobId: 'job-score',
-          strengths: [{ skill: 'TypeScript' }],
-          gaps: [{ skill: 'Docker', action: 'Coba satu proyek kecil dengan Docker.' }],
-          verdict: 'Kamu sudah cocok di TypeScript, tapi Docker masih perlu dilatih.',
-        },
-      ],
-    })
-  })
+  const { model } = createStubModel(() =>
+    JSON.stringify({ assessments: [assessment, optionalGap] }),
+  )
   const pipeline = createRecommendJobsPipeline({
     userId: 'fixture-user',
     jobs: {
@@ -629,40 +964,28 @@ test('the skills explainer never changes the model or computed score', async () 
   }
 
   const result = output.jobs[0]!
-  assert.equal(result.explanationFallback, false)
-  // Required match = 2 points; optional missing evidence adds 1 weight, 0 points.
-  assert.equal(result.weightedPoints, 2)
-  assert.equal(result.totalWeights, 3)
-  assert.equal(result.computedScore, (2 / 3) * 100)
-  assert.equal(result.score, 81)
-  assert.equal(result.scoreFallback, false)
+  assert.equal(result.score, 100)
+  assert.deepEqual(
+    result.strengths.map((strength) => strength.skill),
+    ['TypeScript'],
+  )
+  assert.deepEqual(result.gaps, [])
+  assert.equal('cappedBy' in result, false)
 })
 
-test('experience requirements are display-only and excluded from comparison', async () => {
+test('experience requirements are display-only and excluded from assessment', async () => {
   const optionalSkill = {
     requirementId: 'r3',
     shortLabel: 'Docker',
-    kind: 'skill' as const,
     status: 'missing_evidence' as const,
     evidenceIds: [],
     evidenceQuote: '',
     explanation: 'No explicit evidence of Docker was supplied.',
     suggestedLearning: 'Coba satu proyek kecil dengan Docker.',
   }
-  const { model } = createStubModel((call) => {
-    if (call === 2)
-      return JSON.stringify({ assessments: [assessment, optionalSkill], verdict })
-    return JSON.stringify({
-      jobs: [
-        {
-          jobId: 'job-experience',
-          strengths: [{ skill: 'TypeScript' }],
-          gaps: [],
-          verdict: 'Kamu sudah kuat di TypeScript untuk role ini.',
-        },
-      ],
-    })
-  })
+  const { model } = createStubModel(() =>
+    JSON.stringify({ assessments: [assessment, optionalSkill] }),
+  )
   const pipeline = createRecommendJobsPipeline({
     userId: 'fixture-user',
     jobs: {
@@ -703,7 +1026,7 @@ test('experience requirements are display-only and excluded from comparison', as
     result.assessments.map((assessment) => assessment.requirementId),
     ['r1', 'r3'],
   )
-  assert.equal(result.totalWeights, 3)
+  assert.equal(result.score, 100)
 })
 
 test('an education requirement reaches experienceNotes only', async () => {
@@ -712,17 +1035,7 @@ test('an education requirement reaches experienceNotes only', async () => {
       return JSON.stringify({
         candidates: [{ jobId: 'job-education', sameField: true, reason: 'sesuai bidang' }],
       })
-    if (call === 2) return JSON.stringify({ assessments: [assessment], verdict })
-    return JSON.stringify({
-      jobs: [
-        {
-          jobId: 'job-education',
-          strengths: [{ skill: 'TypeScript' }],
-          gaps: [],
-          verdict,
-        },
-      ],
-    })
+    return JSON.stringify({ assessments: [assessment] })
   })
   const pipeline = createRecommendJobsPipeline({
     userId: 'fixture-user',
@@ -763,10 +1076,806 @@ test('an education requirement reaches experienceNotes only', async () => {
     result.assessments.map((entry) => entry.requirementId),
     ['r1'],
   )
-  assert.deepEqual(result.strengths, [{ skill: 'TypeScript' }])
+  assert.deepEqual(
+    result.strengths.map((strength) => strength.skill),
+    ['TypeScript'],
+  )
   assert.deepEqual(result.gaps, [])
   assert.equal(result.reclassified, undefined)
-  assert.equal(result.totalWeights, 2)
+  assert.equal(result.score, 100)
+})
+
+test('education, tenure, and personality requirements stay out of the skill score', async () => {
+  const comparisonPrompts: string[] = []
+  const { model } = createStubModel((call, prompt) => {
+    if (call === 1)
+      return JSON.stringify({
+        candidates: [{ jobId: 'job-non-skill', sameField: true, reason: 'sesuai bidang' }],
+      })
+    const request = JSON.parse(prompt ?? '{}') as { job?: { id: string } }
+    if (request.job) {
+      comparisonPrompts.push(prompt ?? '')
+      return JSON.stringify({ assessments: [assessment] })
+    }
+    return JSON.stringify({ jobs: [] })
+  })
+  const pipeline = createRecommendJobsPipeline({
+    userId: 'fixture-user',
+    jobs: {
+      async findCandidates() {
+        return [
+          {
+            id: 'job-non-skill',
+            title: 'Fictional Backend Role',
+            company: 'Fictional Fixture Co',
+            fictional: true,
+            requirements: [
+              { id: 'r1', text: 'Build APIs with TypeScript', importance: 'required' },
+              {
+                id: 'r2',
+                text: 'Minimal S1 Teknik Informatika atau setara',
+                importance: 'required',
+              },
+              {
+                id: 'r3',
+                text: 'Computer Science or equivalent education',
+                importance: 'optional',
+              },
+              {
+                id: 'r4',
+                text: 'At least 2 years of relevant experience',
+                importance: 'required',
+              },
+              { id: 'r5', text: 'Strong analytical abilities', importance: 'required' },
+              { id: 'r6', text: 'Fast learner', importance: 'optional' },
+              { id: 'r7', text: 'Team player', importance: 'required' },
+            ],
+          } satisfies RecommendationJob,
+        ]
+      },
+    },
+    model: () => model,
+  })
+
+  const { output } = (await pipeline.run({ input })) as {
+    output: { jobs: ExplainedJobOutput[] }
+  }
+
+  const result = output.jobs[0]!
+  assert.equal(comparisonPrompts.length, 1)
+  const comparisonRequest = JSON.parse(comparisonPrompts[0]!) as {
+    job: { requirements: { id: string; text: string }[] }
+  }
+  assert.deepEqual(
+    comparisonRequest.job.requirements.map((requirement) => requirement.id),
+    ['r1'],
+  )
+  assert.match(comparisonRequest.job.requirements[0]!.text, /TypeScript/)
+  assert.doesNotMatch(
+    JSON.stringify(comparisonRequest.job.requirements),
+    /Minimal S1|Computer Science|2 years|analytical|Fast learner|Team player/i,
+  )
+  assert.deepEqual(
+    result.requirements.map((requirement) => requirement.id),
+    ['r1'],
+  )
+  assert.deepEqual(
+    result.assessments.map((entry) => entry.requirementId),
+    ['r1'],
+  )
+  assert.deepEqual(result.experienceNotes, [
+    'Minimal S1 Teknik Informatika atau setara',
+    'Computer Science or equivalent education',
+    'At least 2 years of relevant experience',
+  ])
+  // Only the required TypeScript skill contributes to the score.
+  assert.equal(result.score, 100)
+  assert.deepEqual(
+    result.strengths.map((strength) => strength.skill),
+    ['TypeScript'],
+  )
+  assert.deepEqual(result.gaps, [])
+  assert.doesNotMatch(JSON.stringify(result), /analytical|Fast learner|Team player/i)
+})
+
+test('Indonesian generic traits are not compared or scored while concrete skills survive', async () => {
+  let comparisonPrompt = ''
+  const { model } = createStubModel((call, prompt) => {
+    if (call === 1)
+      return JSON.stringify({
+        candidates: [{ jobId: 'job-traits', sameField: true, reason: 'sesuai bidang' }],
+      })
+    const request = JSON.parse(prompt ?? '{}') as {
+      job?: { requirements: { id: string; text: string }[] }
+    }
+    if (request.job) {
+      comparisonPrompt = prompt ?? ''
+      return JSON.stringify({
+        assessments: request.job.requirements.map((requirement) => {
+          const erp = /ERP/i.test(requirement.text)
+          return {
+            requirementId: requirement.id,
+            shortLabel: requirement.text,
+            status: 'match',
+            evidenceIds: [erp ? 'e2' : 'e3'],
+            evidenceQuote: erp ? 'ERP' : 'e-Faktur',
+            explanation: 'Explicit evidence for this requirement.',
+            suggestedLearning: '',
+          }
+        }),
+      })
+    }
+    return JSON.stringify({ jobs: [] })
+  })
+  const pipeline = createRecommendJobsPipeline({
+    userId: 'fixture-user',
+    jobs: {
+      async findCandidates() {
+        return [
+          {
+            id: 'job-traits',
+            title: 'Fictional Accounting Role',
+            company: 'Fictional Fixture Co',
+            fictional: true,
+            requirements: [
+              { id: 'r1', text: 'Menguasai ERP dan PPh', importance: 'required' },
+              { id: 'r2', text: 'Tegas', importance: 'required' },
+              { id: 'r3', text: 'Jujur', importance: 'required' },
+              { id: 'r4', text: 'Berintegritas tinggi', importance: 'required' },
+              { id: 'r5', text: 'Komunikatif', importance: 'required' },
+              {
+                id: 'r6',
+                text: 'Menguasai e-Faktur dan komunikatif',
+                importance: 'required',
+              },
+            ],
+          } satisfies RecommendationJob,
+        ]
+      },
+    },
+    model: () => model,
+  })
+
+  const { output } = (await pipeline.run({
+    input: { experience: [], additionalSkills: ['TypeScript', 'ERP', 'e-Faktur'] },
+  })) as { output: { jobs: ExplainedJobOutput[] } }
+
+  const result = output.jobs[0]!
+  assert.deepEqual(
+    result.requirements.map((requirement) => requirement.id),
+    ['r1#1', 'r1#2', 'r6'],
+  )
+  assert.deepEqual(
+    result.assessments.map((assessment) => assessment.requirementId),
+    ['r1#1', 'r1#2', 'r6'],
+  )
+  assert.deepEqual(result.experienceNotes, [])
+  assert.deepEqual(
+    result.strengths.map((strength) => strength.skill),
+    ['ERP', 'PPh', 'e-Faktur'],
+  )
+  assert.deepEqual(result.gaps, [])
+  assert.doesNotMatch(comparisonPrompt, /Tegas|Jujur|Berintegritas|Komunikatif/i)
+  assert.doesNotMatch(JSON.stringify(result), /Tegas|Jujur|Berintegritas|Komunikatif/i)
+})
+
+test('availability, travel, self-learning, and work-priority wording never become scored gaps', async () => {
+  let comparisonPrompt = ''
+  const { model } = createStubModel((call, prompt) => {
+    if (call === 1)
+      return JSON.stringify({
+        candidates: [{ jobId: 'job-availability', sameField: true, reason: 'sesuai bidang' }],
+      })
+    const request = JSON.parse(prompt ?? '{}') as {
+      job?: { requirements: { id: string; text: string }[] }
+    }
+    if (request.job) {
+      comparisonPrompt = prompt ?? ''
+      return JSON.stringify({
+        assessments: request.job.requirements.map((requirement) => ({
+          requirementId: requirement.id,
+          shortLabel: 'TypeScript',
+          status: 'match',
+          evidenceIds: ['e1'],
+          evidenceQuote: 'TypeScript',
+          explanation: 'Explicit evidence for this requirement.',
+          suggestedLearning: '',
+        })),
+      })
+    }
+    return JSON.stringify({ jobs: [] })
+  })
+  const pipeline = createRecommendJobsPipeline({
+    userId: 'fixture-user',
+    jobs: {
+      async findCandidates() {
+        return [
+          {
+            id: 'job-availability',
+            title: 'Fictional Backend Role',
+            company: 'Fictional Fixture Co',
+            fictional: true,
+            requirements: [
+              { id: 'r1', text: 'Build APIs with TypeScript', importance: 'required' },
+              {
+                id: 'r2',
+                text: 'Willing to travel for client visits',
+                importance: 'required',
+              },
+              { id: 'r3', text: 'Work onsite in Jakarta', importance: 'required' },
+              {
+                id: 'r4',
+                text: 'Able to set work priorities independently',
+                importance: 'required',
+              },
+              {
+                id: 'r5',
+                text: 'Self-learning and eager to learn new tools',
+                importance: 'optional',
+              },
+            ],
+          } satisfies RecommendationJob,
+        ]
+      },
+    },
+    model: () => model,
+  })
+
+  const { output } = (await pipeline.run({ input })) as {
+    output: { jobs: ExplainedJobOutput[] }
+  }
+
+  const result = output.jobs[0]!
+  assert.deepEqual(
+    result.requirements.map((requirement) => requirement.id),
+    ['r1'],
+  )
+  assert.deepEqual(result.experienceNotes, [])
+  assert.deepEqual(
+    result.strengths.map((strength) => strength.skill),
+    ['TypeScript'],
+  )
+  assert.deepEqual(result.gaps, [])
+  assert.equal(result.score, 100)
+  assert.doesNotMatch(
+    comparisonPrompt,
+    /travel|onsite|work priorities|self-learning|eager to learn/i,
+  )
+  assert.doesNotMatch(
+    JSON.stringify(result),
+    /travel|onsite|work priorities|self-learning|eager to learn/i,
+  )
+})
+
+test('Indonesian education and tenure notes do not leak a study field into scored skills', async () => {
+  let comparisonPrompt = ''
+  const { model } = createStubModel((call, prompt) => {
+    if (call === 1)
+      return JSON.stringify({
+        candidates: [{ jobId: 'job-education-id', sameField: true, reason: 'sesuai bidang' }],
+      })
+    const request = JSON.parse(prompt ?? '{}') as {
+      job?: { requirements: { id: string; text: string }[] }
+    }
+    if (request.job) {
+      comparisonPrompt = prompt ?? ''
+      return JSON.stringify({
+        assessments: request.job.requirements.map((requirement) => {
+          const erp = /ERP/i.test(requirement.text)
+          return {
+            requirementId: requirement.id,
+            shortLabel: requirement.text,
+            status: 'match',
+            evidenceIds: [erp ? 'e2' : 'e3'],
+            evidenceQuote: erp ? 'ERP' : 'e-Faktur',
+            explanation: 'Explicit evidence for this requirement.',
+            suggestedLearning: '',
+          }
+        }),
+      })
+    }
+    return JSON.stringify({ jobs: [] })
+  })
+  const pipeline = createRecommendJobsPipeline({
+    userId: 'fixture-user',
+    jobs: {
+      async findCandidates() {
+        return [
+          {
+            id: 'job-education-id',
+            title: 'Fictional Accounting Role',
+            company: 'Fictional Fixture Co',
+            fictional: true,
+            requirements: [
+              { id: 'r1', text: 'Menguasai ERP dan PPh', importance: 'required' },
+              {
+                id: 'r2',
+                text: 'Pendidikan minimal S1 Akuntansi/Perpajakan',
+                importance: 'required',
+              },
+              {
+                id: 'r3',
+                text: 'Pengalaman minimal 4-5 tahun di bidang perpajakan',
+                importance: 'required',
+              },
+              { id: 'r4', text: 'Menguasai e-Faktur', importance: 'optional' },
+            ],
+          } satisfies RecommendationJob,
+        ]
+      },
+    },
+    model: () => model,
+  })
+
+  const { output } = (await pipeline.run({
+    input: { experience: [], additionalSkills: ['TypeScript', 'ERP', 'e-Faktur'] },
+  })) as { output: { jobs: ExplainedJobOutput[] } }
+
+  const result = output.jobs[0]!
+  assert.deepEqual(result.experienceNotes, [
+    'Pendidikan minimal S1 Akuntansi/Perpajakan',
+    'Pengalaman minimal 4-5 tahun di bidang perpajakan',
+  ])
+  assert.deepEqual(
+    result.requirements.map((requirement) => requirement.id),
+    ['r1#1', 'r1#2', 'r4'],
+  )
+  assert.deepEqual(
+    result.assessments.map((assessment) => assessment.requirementId),
+    ['r1#1', 'r1#2', 'r4'],
+  )
+  assert.ok(result.requirements.every((requirement) => !/Perpajakan/i.test(requirement.text)))
+  assert.ok(result.strengths.every((strength) => !/Perpajakan/i.test(strength.skill)))
+  const comparisonRequest = JSON.parse(comparisonPrompt) as {
+    job: { requirements: { id: string; text: string }[] }
+  }
+  assert.deepEqual(
+    comparisonRequest.job.requirements.map((requirement) => requirement.id),
+    ['r1#1', 'r1#2', 'r4'],
+  )
+  assert.ok(
+    comparisonRequest.job.requirements.every(
+      (requirement) => !/Perpajakan/i.test(requirement.text),
+    ),
+  )
+})
+
+test('duplicate requirements collapse to one canonical skill label', async () => {
+  const labels: Record<string, string> = {
+    r1: 'ERP',
+    r2: 'Perpajakan',
+    r3: 'Excel',
+    r4: 'Excel',
+  }
+  const { model } = createStubModel((call, prompt) => {
+    if (call === 1)
+      return JSON.stringify({
+        candidates: [{ jobId: 'job-erp', sameField: true, reason: 'sesuai bidang' }],
+      })
+    const request = JSON.parse(prompt ?? '{}') as {
+      job?: { requirements: { id: string; text: string }[] }
+    }
+    if (request.job) {
+      return JSON.stringify({
+        assessments: request.job.requirements.map((requirement) => ({
+          requirementId: requirement.id,
+          shortLabel: labels[requirement.id],
+          status: 'match',
+          evidenceIds: ['e1'],
+          evidenceQuote: 'ERP',
+          explanation: 'Explicit evidence for this requirement.',
+          suggestedLearning: '',
+        })),
+      })
+    }
+    return JSON.stringify({ jobs: [] })
+  })
+  const pipeline = createRecommendJobsPipeline({
+    userId: 'fixture-user',
+    jobs: {
+      async findCandidates() {
+        return [
+          {
+            id: 'job-erp',
+            title: 'Fictional Accounting Role',
+            company: 'Fictional Fixture Co',
+            fictional: true,
+            requirements: [
+              { id: 'r1', text: 'Menguasai ERP', importance: 'required' },
+              { id: 'r2', text: 'Memahami perpajakan PPh 21', importance: 'required' },
+              { id: 'r3', text: 'Menguasai Excel', importance: 'required' },
+              { id: 'r4', text: 'Menguasai Excel', importance: 'required' },
+            ],
+          } satisfies RecommendationJob,
+        ]
+      },
+    },
+    model: () => model,
+  })
+
+  const { output } = (await pipeline.run({
+    input: { experience: [], additionalSkills: ['ERP'] },
+  })) as { output: { jobs: ExplainedJobOutput[] } }
+
+  const result = output.jobs[0]!
+  // r3 and r4 are the same canonical skill, so only one concept is assessed.
+  assert.deepEqual(
+    result.requirements.map((requirement) => requirement.id),
+    ['r1', 'r2', 'r3'],
+  )
+  assert.deepEqual(
+    result.strengths.map((strength) => strength.skill),
+    ['ERP', 'PPh 21', 'Excel'],
+  )
+  assert.equal(result.strengths.filter((strength) => strength.skill === 'Excel').length, 1)
+  assert.deepEqual(result.gaps, [])
+})
+
+test('required gaps stay visible and ordered ahead of optional gaps', async () => {
+  const assessmentFor = (requirementId: string) => {
+    if (requirementId === 'r1')
+      return {
+        requirementId,
+        shortLabel: 'ERP',
+        status: 'match',
+        evidenceIds: ['e1'],
+        evidenceQuote: 'ERP',
+        explanation: 'ERP is explicitly listed in the profile.',
+        suggestedLearning: '',
+      }
+    if (requirementId === 'r2')
+      return {
+        requirementId,
+        shortLabel: 'PPh 21',
+        status: 'missing_evidence',
+        evidenceIds: [],
+        evidenceQuote: '',
+        explanation: 'No explicit evidence of PPh 21 was supplied.',
+        suggestedLearning: 'Pelajari PPh 21.',
+      }
+    if (requirementId === 'r3')
+      return {
+        requirementId,
+        shortLabel: 'Excel',
+        status: 'partial',
+        evidenceIds: ['e2'],
+        evidenceQuote: 'Excel',
+        explanation: 'Excel evidence is only partial.',
+        suggestedLearning: 'Latih Excel.',
+      }
+    if (requirementId === 'r4')
+      return {
+        requirementId,
+        shortLabel: 'SQL',
+        status: 'partial',
+        evidenceIds: ['e3'],
+        evidenceQuote: 'SQL',
+        explanation: 'SQL evidence is only partial.',
+        suggestedLearning: 'Latih SQL.',
+      }
+    return {
+      requirementId,
+      shortLabel: 'Docker',
+      status: 'missing_evidence',
+      evidenceIds: [],
+      evidenceQuote: '',
+      explanation: 'No explicit evidence of Docker was supplied.',
+      suggestedLearning: 'Coba Docker.',
+    }
+  }
+  const { model } = createStubModel((call, prompt) => {
+    if (call === 1)
+      return JSON.stringify({
+        candidates: [{ jobId: 'job-gaps', sameField: true, reason: 'sesuai bidang' }],
+      })
+    const request = JSON.parse(prompt ?? '{}') as {
+      job?: { requirements: { id: string; text: string }[] }
+    }
+    if (request.job) {
+      return JSON.stringify({
+        assessments: request.job.requirements.map((requirement) => assessmentFor(requirement.id)),
+      })
+    }
+    return JSON.stringify({ jobs: [] })
+  })
+  const pipeline = createRecommendJobsPipeline({
+    userId: 'fixture-user',
+    jobs: {
+      async findCandidates() {
+        return [
+          {
+            id: 'job-gaps',
+            title: 'Fictional Accounting Role',
+            company: 'Fictional Fixture Co',
+            fictional: true,
+            requirements: [
+              { id: 'r1', text: 'Menguasai ERP', importance: 'required' },
+              { id: 'r2', text: 'Memahami PPh 21', importance: 'required' },
+              { id: 'r3', text: 'Menguasai Excel', importance: 'required' },
+              { id: 'r4', text: 'Menguasai SQL', importance: 'optional' },
+              { id: 'r5', text: 'Menguasai Docker', importance: 'optional' },
+            ],
+          } satisfies RecommendationJob,
+        ]
+      },
+    },
+    model: () => model,
+  })
+
+  const { output } = (await pipeline.run({
+    input: { experience: [], additionalSkills: ['ERP', 'Excel', 'SQL'] },
+  })) as { output: { jobs: ExplainedJobOutput[] } }
+
+  const result = output.jobs[0]!
+  assert.equal(result.score, 50)
+  assert.deepEqual(
+    result.gaps.map((gap) => gap.skill),
+    ['PPh 21', 'Excel', 'SQL'],
+  )
+  assert.ok(result.gaps.some((gap) => gap.skill === 'PPh 21'))
+  assert.ok(result.gaps.every((gap) => gap.skill !== 'Docker'))
+})
+
+test('a concrete tool inside a combined personality requirement remains assessable', async () => {
+  let comparisonPrompt = ''
+  const teamsAssessment = {
+    requirementId: 'r1',
+    shortLabel: 'Teams',
+    status: 'match' as const,
+    evidenceIds: ['e2'],
+    evidenceQuote: 'Teams',
+    explanation: 'Teams is explicitly listed in the profile.',
+    suggestedLearning: '',
+  }
+  const { model } = createStubModel((call, prompt) => {
+    if (call === 1)
+      return JSON.stringify({
+        candidates: [{ jobId: 'job-combined', sameField: true, reason: 'sesuai bidang' }],
+      })
+    const request = JSON.parse(prompt ?? '{}') as { job?: { id: string } }
+    if (request.job) {
+      comparisonPrompt = prompt ?? ''
+      return JSON.stringify({ assessments: [teamsAssessment] })
+    }
+    return JSON.stringify({ jobs: [] })
+  })
+  const pipeline = createRecommendJobsPipeline({
+    userId: 'fixture-user',
+    jobs: {
+      async findCandidates() {
+        return [
+          {
+            id: 'job-combined',
+            title: 'Fictional Collaboration Role',
+            company: 'Fictional Fixture Co',
+            fictional: true,
+            requirements: [
+              {
+                id: 'r1',
+                text: 'Can work independently and is comfortable using Teams',
+                importance: 'required',
+              },
+            ],
+          } satisfies RecommendationJob,
+        ]
+      },
+    },
+    model: () => model,
+  })
+
+  const { output } = (await pipeline.run({
+    input: { experience: [], additionalSkills: ['TypeScript', 'Teams', 'Collaboration'] },
+  })) as { output: { jobs: ExplainedJobOutput[] } }
+
+  const result = output.jobs[0]!
+  // The personality clause is removed before assessment; the tool survives.
+  assert.doesNotMatch(comparisonPrompt, /work independently/i)
+  assert.match(comparisonPrompt, /Teams/)
+  assert.equal(result.requirements[0]!.text, 'is comfortable using Teams')
+  assert.deepEqual(
+    result.strengths.map((strength) => strength.skill),
+    ['Teams'],
+  )
+  assert.deepEqual(result.gaps, [])
+  assert.equal(result.score, 100)
+})
+
+test('a tight-deadline requirement is rejected instead of becoming a skill gap', async () => {
+  const { model } = createCandidateModel()
+  const pipeline = createRecommendJobsPipeline({
+    userId: 'fixture-user',
+    jobs: {
+      async findCandidates() {
+        return [
+          {
+            id: 'job-deadline',
+            title: 'Fictional Deadline Role',
+            company: 'Fictional Fixture Co',
+            fictional: true,
+            requirements: [
+              {
+                id: 'r1',
+                text: 'Able to work under tight deadlines',
+                importance: 'required',
+              },
+            ],
+          } satisfies RecommendationJob,
+        ]
+      },
+    },
+    model: () => model,
+  })
+
+  const { output } = (await pipeline.run({
+    input: { experience: [], additionalSkills: ['TypeScript'] },
+  })) as {
+    output: { jobs: ExplainedJobOutput[]; rejectedJobs: { id: string; reason: string }[] }
+  }
+
+  // No comparable skill remains, so the job never reaches comparison or gaps.
+  assert.deepEqual(output.jobs, [])
+  assert.deepEqual(output.rejectedJobs, [
+    { id: 'job-deadline', reason: 'no comparable skill requirements' },
+  ])
+})
+
+test('a concrete skill beside a tight-deadline clause stays assessable', async () => {
+  let comparisonPrompt = ''
+  const { model } = createStubModel((call, prompt) => {
+    if (call === 1)
+      return JSON.stringify({
+        candidates: [{ jobId: 'job-mixed', sameField: true, reason: 'sesuai bidang' }],
+      })
+    const request = JSON.parse(prompt ?? '{}') as {
+      job?: { id: string; requirements: { id: string }[] }
+    }
+    if (request.job) {
+      comparisonPrompt = prompt ?? ''
+      return JSON.stringify({
+        assessments: request.job.requirements.map((requirement) => ({
+          requirementId: requirement.id,
+          shortLabel: 'Excel',
+          status: 'partial' as const,
+          evidenceIds: ['e1'],
+          evidenceQuote: 'TypeScript',
+          explanation: 'Excel evidence is only partial.',
+          suggestedLearning: 'Latihan Excel.',
+        })),
+      })
+    }
+    return JSON.stringify({ jobs: [] })
+  })
+  const pipeline = createRecommendJobsPipeline({
+    userId: 'fixture-user',
+    jobs: {
+      async findCandidates() {
+        return [
+          {
+            id: 'job-mixed',
+            title: 'Fictional TypeScript and Excel Role',
+            company: 'Fictional Fixture Co',
+            fictional: true,
+            requirements: [
+              {
+                id: 'r1',
+                text: 'Able to work under tight deadlines and proficient in Excel',
+                importance: 'required',
+              },
+            ],
+          } satisfies RecommendationJob,
+        ]
+      },
+    },
+    model: () => model,
+  })
+
+  const { output } = (await pipeline.run({
+    input: { experience: [], additionalSkills: ['TypeScript', 'Excel'] },
+  })) as { output: { jobs: ExplainedJobOutput[] } }
+
+  const result = output.jobs[0]!
+  // Only the skill-bearing clause reaches assessment and display.
+  assert.doesNotMatch(comparisonPrompt, /tight deadlines/i)
+  assert.equal(result.requirements[0]!.text, 'proficient in Excel')
+  assert.deepEqual(result.strengths, [])
+  assert.deepEqual(
+    result.gaps.map((gap) => [gap.skill, gap.action]),
+    [['Excel', 'Latihan Excel.']],
+  )
+  assert.equal(result.score, 50)
+  assert.doesNotMatch(JSON.stringify(result), /tight deadlines/i)
+})
+
+test('matched SQL, Excel, and data visualization still appear in strengths', async () => {
+  const skillAssessments = [
+    {
+      requirementId: 'r1',
+      shortLabel: 'SQL',
+
+      status: 'match' as const,
+      evidenceIds: ['e1'],
+      evidenceQuote: 'SQL',
+      explanation: 'SQL is explicitly listed in the profile.',
+      suggestedLearning: '',
+    },
+    {
+      requirementId: 'r2',
+      shortLabel: 'Excel',
+
+      status: 'match' as const,
+      evidenceIds: ['e2'],
+      evidenceQuote: 'Excel',
+      explanation: 'Excel is explicitly listed in the profile.',
+      suggestedLearning: '',
+    },
+    {
+      requirementId: 'r3',
+      shortLabel: 'Data Visualization',
+
+      status: 'match' as const,
+      evidenceIds: ['e3'],
+      evidenceQuote: 'data visualization',
+      explanation: 'Data visualization is explicitly listed in the profile.',
+      suggestedLearning: '',
+    },
+  ]
+  const { model } = createStubModel((call, prompt) => {
+    if (call === 1)
+      return JSON.stringify({
+        candidates: [{ jobId: 'job-concrete', sameField: true, reason: 'sesuai bidang' }],
+      })
+    const request = JSON.parse(prompt ?? '{}') as { job?: { id: string } }
+    if (request.job)
+      return JSON.stringify({
+        assessments: skillAssessments,
+      })
+    return JSON.stringify({ jobs: [] })
+  })
+  const pipeline = createRecommendJobsPipeline({
+    userId: 'fixture-user',
+    jobs: {
+      async findCandidates() {
+        return [
+          {
+            id: 'job-concrete',
+            title: 'Fictional Data Role',
+            company: 'Fictional Fixture Co',
+            fictional: true,
+            requirements: [
+              { id: 'r1', text: 'Write SQL queries', importance: 'required' },
+              { id: 'r2', text: 'Analyze data in Excel', importance: 'required' },
+              {
+                id: 'r3',
+                text: 'Build data visualization dashboards',
+                importance: 'optional',
+              },
+            ],
+          } satisfies RecommendationJob,
+        ]
+      },
+    },
+    model: () => model,
+  })
+
+  const { output } = (await pipeline.run({
+    input: { experience: [], additionalSkills: ['SQL', 'Excel', 'data visualization'] },
+  })) as { output: { jobs: ExplainedJobOutput[] } }
+
+  const result = output.jobs[0]!
+  assert.deepEqual(
+    result.requirements.map((requirement) => requirement.id),
+    ['r1', 'r2', 'r3'],
+  )
+  assert.deepEqual(
+    result.strengths.map((strength) => strength.skill),
+    ['SQL', 'Excel', 'data visualization'],
+  )
+  assert.deepEqual(
+    result.strengths.map((strength) => strength.sourceRequirementIds),
+    [['r1'], ['r2'], ['r3']],
+  )
+  assert.deepEqual(result.gaps, [])
+  assert.equal(result.score, 100)
 })
 
 test('a job with only experience requirements is rejected', async () => {
@@ -816,31 +1925,19 @@ test('a job with only experience requirements is rejected', async () => {
   assert.equal(stats().calls, 0)
 })
 
-test('score is computed only from skill requirements', async () => {
+test('score is computed only from assessable skill requirements', async () => {
   const optionalSkill = {
     requirementId: 'r3',
     shortLabel: 'Docker',
-    kind: 'skill' as const,
     status: 'missing_evidence' as const,
     evidenceIds: [],
     evidenceQuote: '',
     explanation: 'No explicit evidence of Docker was supplied.',
     suggestedLearning: 'Coba satu proyek kecil dengan Docker.',
   }
-  const { model } = createStubModel((call) => {
-    if (call === 2)
-      return JSON.stringify({ assessments: [assessment, optionalSkill], verdict })
-    return JSON.stringify({
-      jobs: [
-        {
-          jobId: 'job-skill-score',
-          strengths: [{ skill: 'TypeScript' }],
-          gaps: [],
-          verdict: 'Kamu sudah kuat di TypeScript untuk role ini.',
-        },
-      ],
-    })
-  })
+  const { model } = createStubModel(() =>
+    JSON.stringify({ assessments: [assessment, optionalSkill] }),
+  )
   const pipeline = createRecommendJobsPipeline({
     userId: 'fixture-user',
     jobs: {
@@ -868,25 +1965,50 @@ test('score is computed only from skill requirements', async () => {
   }
 
   const result = output.jobs[0]!
-  // Only the required skill match (2) and optional skill gap (1) count.
-  assert.equal(result.weightedPoints, 2)
-  assert.equal(result.totalWeights, 3)
-  assert.equal(result.computedScore, (2 / 3) * 100)
+  // Only the required skill match counts; the tenure note and optional gap do not.
+  assert.deepEqual(
+    result.requirements.map((requirement) => requirement.id),
+    ['r1', 'r3'],
+  )
+  assert.equal(result.score, 100)
+  assert.deepEqual(
+    result.strengths.map((strength) => strength.skill),
+    ['TypeScript'],
+  )
+  assert.deepEqual(result.gaps, [])
 })
 
-test('the model score is used as the displayed score when present', async () => {
-  const { model } = createStubModel((call) => {
-    if (call === 1)
-      return JSON.stringify({
-        candidates: [{ jobId: 'job-model-score', sameField: true, reason: 'sesuai bidang' }],
-      })
-    if (call === 2)
-      return JSON.stringify({ assessments: [assessment], modelScore: 88, verdict })
-    return JSON.stringify({ jobs: [] })
-  })
+test('a partial required skill earns half credit and appears as a gap', async () => {
+  const partialDocker = {
+    requirementId: 'r2',
+    shortLabel: 'Docker',
+    status: 'partial' as const,
+    evidenceIds: ['e1'],
+    evidenceQuote: 'TypeScript',
+    explanation: 'Docker evidence is only partial.',
+    suggestedLearning: 'Coba satu proyek kecil dengan Docker.',
+  }
+  const { model } = createStubModel(() =>
+    JSON.stringify({ assessments: [assessment, partialDocker] }),
+  )
   const pipeline = createRecommendJobsPipeline({
     userId: 'fixture-user',
-    jobs: adapterReturning(['job-model-score']),
+    jobs: {
+      async findCandidates() {
+        return [
+          {
+            id: 'job-partial',
+            title: 'Fictional Backend Role',
+            company: 'Fictional Fixture Co',
+            fictional: true,
+            requirements: [
+              { id: 'r1', text: 'Build APIs with TypeScript', importance: 'required' },
+              { id: 'r2', text: 'Use Docker for local development', importance: 'required' },
+            ],
+          } satisfies RecommendationJob,
+        ]
+      },
+    },
     model: () => model,
   })
 
@@ -895,62 +2017,16 @@ test('the model score is used as the displayed score when present', async () => 
   }
 
   const result = output.jobs[0]!
-  assert.equal(result.score, 88)
-  assert.equal(result.scoreFallback, false)
-  // The weighted arithmetic is still computed and kept for debugging and evals.
-  assert.equal(result.computedScore, 100)
-  assert.notEqual(result.score, result.computedScore)
-})
-
-test('a missing model score falls back to the computed score', async () => {
-  const { model } = createStubModel((call) => {
-    if (call === 1)
-      return JSON.stringify({
-        candidates: [{ jobId: 'job-no-model-score', sameField: true, reason: 'sesuai bidang' }],
-      })
-    if (call === 2) return JSON.stringify({ assessments: [assessment], verdict })
-    return JSON.stringify({ jobs: [] })
-  })
-  const pipeline = createRecommendJobsPipeline({
-    userId: 'fixture-user',
-    jobs: adapterReturning(['job-no-model-score']),
-    model: () => model,
-  })
-
-  const { output } = (await pipeline.run({ input })) as {
-    output: { jobs: ExplainedJobOutput[] }
-  }
-
-  const result = output.jobs[0]!
-  assert.equal(result.computedScore, 100)
-  assert.equal(result.score, result.computedScore)
-  assert.equal(result.scoreFallback, true)
-})
-
-test('an out-of-range model score falls back to the computed score', async () => {
-  const { model } = createStubModel((call) => {
-    if (call === 1)
-      return JSON.stringify({
-        candidates: [{ jobId: 'job-bad-model-score', sameField: true, reason: 'sesuai bidang' }],
-      })
-    if (call === 2)
-      return JSON.stringify({ assessments: [assessment], modelScore: 150, verdict })
-    return JSON.stringify({ jobs: [] })
-  })
-  const pipeline = createRecommendJobsPipeline({
-    userId: 'fixture-user',
-    jobs: adapterReturning(['job-bad-model-score']),
-    model: () => model,
-  })
-
-  const { output } = (await pipeline.run({ input })) as {
-    output: { jobs: ExplainedJobOutput[] }
-  }
-
-  const result = output.jobs[0]!
-  assert.equal(result.computedScore, 100)
-  assert.equal(result.score, result.computedScore)
-  assert.equal(result.scoreFallback, true)
+  assert.equal(result.score, 75)
+  assert.deepEqual(
+    result.strengths.map((strength) => strength.skill),
+    ['TypeScript'],
+  )
+  assert.deepEqual(
+    result.gaps.map((gap) => gap.skill),
+    ['Docker'],
+  )
+  assert.match(result.verdict, /Docker/)
 })
 
 test('the relevance pre-filter drops a candidate in a clearly different field', async () => {
@@ -962,17 +2038,8 @@ test('the relevance pre-filter drops a candidate in a clearly different field', 
           { jobId: 'job-housekeeping', sameField: false, reason: 'bidang berbeda' },
         ],
       })
-    if (call === 2) return JSON.stringify({ assessments: [assessment], verdict })
-    return JSON.stringify({
-      jobs: [
-        {
-          jobId: 'job-software',
-          strengths: [{ skill: 'TypeScript' }],
-          gaps: [],
-          verdict: 'Kamu cocok untuk role ini.',
-        },
-      ],
-    })
+    if (call === 2) return JSON.stringify({ assessments: [assessment] })
+    return JSON.stringify({ jobs: [] })
   })
   const pipeline = createRecommendJobsPipeline({
     userId: 'fixture-user',
@@ -1019,12 +2086,10 @@ test('the relevance pre-filter drops a candidate in a clearly different field', 
     output.jobs.map((job) => job.id),
     ['job-software'],
   )
-  assert.deepEqual(output.rejectedJobs, [
-    { id: 'job-housekeeping', reason: 'bidang berbeda' },
-  ])
+  assert.deepEqual(output.rejectedJobs, [{ id: 'job-housekeeping', reason: 'bidang berbeda' }])
   assert.equal(output.relevanceFilterFallback, false)
-  // One filter call, one comparison, one skills explainer, one verdict call.
-  assert.equal(stats().calls, 4)
+  // One filter call and one per-job assessment.
+  assert.equal(stats().calls, 2)
 })
 
 test('the relevance pre-filter keeps a candidate when the field is uncertain', async () => {
@@ -1033,17 +2098,8 @@ test('the relevance pre-filter keeps a candidate when the field is uncertain', a
       return JSON.stringify({
         candidates: [{ jobId: 'job-uncertain', sameField: true, reason: 'masih terkait' }],
       })
-    if (call === 2) return JSON.stringify({ assessments: [assessment], verdict })
-    return JSON.stringify({
-      jobs: [
-        {
-          jobId: 'job-uncertain',
-          strengths: [{ skill: 'TypeScript' }],
-          gaps: [],
-          verdict: 'Kamu masih punya peluang untuk role ini.',
-        },
-      ],
-    })
+    if (call === 2) return JSON.stringify({ assessments: [assessment] })
+    return JSON.stringify({ jobs: [] })
   })
   const pipeline = createRecommendJobsPipeline({
     userId: 'fixture-user',
@@ -1087,23 +2143,7 @@ test('the relevance pre-filter keeps a candidate when the field is uncertain', a
 test('a failed relevance filter keeps all candidates and marks the fallback', async () => {
   const { model, stats } = createStubModel((call) => {
     if (call === 1) throw new Error('filter provider failed')
-    if (call <= 3) return JSON.stringify({ assessments: [assessment], verdict })
-    return JSON.stringify({
-      jobs: [
-        {
-          jobId: 'job-1',
-          strengths: [{ skill: 'TypeScript' }],
-          gaps: [],
-          verdict: 'Kamu cocok untuk role ini.',
-        },
-        {
-          jobId: 'job-2',
-          strengths: [{ skill: 'TypeScript' }],
-          gaps: [],
-          verdict: 'Kamu cocok untuk role ini.',
-        },
-      ],
-    })
+    return JSON.stringify({ assessments: [assessment] })
   })
   const pipeline = createRecommendJobsPipeline({
     userId: 'fixture-user',
@@ -1125,8 +2165,8 @@ test('a failed relevance filter keeps all candidates and marks the fallback', as
   )
   assert.deepEqual(output.rejectedJobs, [])
   assert.equal(output.relevanceFilterFallback, true)
-  // One failed filter, two comparisons, one skills explainer, one verdict call.
-  assert.equal(stats().calls, 5)
+  // One failed filter and two per-job assessments.
+  assert.equal(stats().calls, 3)
 })
 
 test('a job scoring below the minimum threshold is dropped and reported', async () => {
@@ -1138,11 +2178,18 @@ test('a job scoring below the minimum threshold is dropped and reported', async 
       })
     const request = JSON.parse(prompt ?? '{}') as { job?: { id: string } }
     if (request.job) {
+      const missing = request.job.id === 'job-low'
       return JSON.stringify({
-        assessments: [assessment],
-        // 24 is below the 25 threshold; 80 stays above it.
-        modelScore: request.job.id === 'job-low' ? 24 : 80,
-        verdict,
+        assessments: missing
+          ? [
+              {
+                ...assessment,
+                status: 'missing_evidence',
+                evidenceIds: [],
+                evidenceQuote: '',
+              },
+            ]
+          : [assessment],
       })
     }
     return JSON.stringify({ jobs: [] })
@@ -1165,10 +2212,8 @@ test('a job scoring below the minimum threshold is dropped and reported', async 
     output.jobs.map((job) => job.id),
     ['job-high'],
   )
-  assert.equal(output.jobs[0]!.score, 80)
-  assert.deepEqual(output.rejectedJobs, [
-    { id: 'job-low', reason: 'score below threshold' },
-  ])
+  assert.equal(output.jobs[0]!.score, 100)
+  assert.deepEqual(output.rejectedJobs, [{ id: 'job-low', reason: 'score below threshold' }])
   assert.equal(output.noConfidentMatch, false)
 })
 
@@ -1181,7 +2226,11 @@ test('when every job is below the threshold the result flags no confident match'
       })
     const request = JSON.parse(prompt ?? '{}') as { job?: { id: string } }
     if (request.job) {
-      return JSON.stringify({ assessments: [assessment], modelScore: 10, verdict })
+      return JSON.stringify({
+        assessments: [
+          { ...assessment, status: 'missing_evidence', evidenceIds: [], evidenceQuote: '' },
+        ],
+      })
     }
     return JSON.stringify({ jobs: [] })
   })
@@ -1213,15 +2262,47 @@ test('a job scoring exactly at the threshold is kept', async () => {
       return JSON.stringify({
         candidates: [{ jobId: 'job-edge', sameField: true, reason: 'sesuai bidang' }],
       })
-    const request = JSON.parse(prompt ?? '{}') as { job?: { id: string } }
+    const request = JSON.parse(prompt ?? '{}') as {
+      job?: { requirements: { id: string }[] }
+    }
     if (request.job) {
-      return JSON.stringify({ assessments: [assessment], modelScore: 25, verdict })
+      // One of four required skills matched: exactly 25%.
+      return JSON.stringify({
+        assessments: request.job.requirements.map((requirement, index) =>
+          index === 0
+            ? { ...assessment, requirementId: requirement.id }
+            : {
+                ...assessment,
+                requirementId: requirement.id,
+                status: 'missing_evidence',
+                evidenceIds: [],
+                evidenceQuote: '',
+              },
+        ),
+      })
     }
     return JSON.stringify({ jobs: [] })
   })
   const pipeline = createRecommendJobsPipeline({
     userId: 'fixture-user',
-    jobs: adapterReturning(['job-edge']),
+    jobs: {
+      async findCandidates() {
+        return [
+          {
+            id: 'job-edge',
+            title: 'Fictional Backend Role',
+            company: 'Fictional Fixture Co',
+            fictional: true,
+            requirements: [
+              { id: 'r1', text: 'Build APIs with TypeScript', importance: 'required' },
+              { id: 'r2', text: 'Deploy services on AWS', importance: 'required' },
+              { id: 'r3', text: 'Store data in PostgreSQL', importance: 'required' },
+              { id: 'r4', text: 'Run tests with Jest', importance: 'required' },
+            ],
+          } satisfies RecommendationJob,
+        ]
+      },
+    },
     model: () => model,
   })
 
@@ -1242,11 +2323,10 @@ test('a job scoring exactly at the threshold is kept', async () => {
   assert.equal(output.noConfidentMatch, false)
 })
 
-test('a required missing skill caps the displayed score at 50', async () => {
+test('a required missing skill lowers the score and appears as a gap', async () => {
   const dockerGap = {
     requirementId: 'r2',
     shortLabel: 'Docker',
-    kind: 'skill' as const,
     status: 'missing_evidence' as const,
     evidenceIds: [],
     evidenceQuote: '',
@@ -1258,22 +2338,9 @@ test('a required missing skill caps the displayed score at 50', async () => {
       return JSON.stringify({
         candidates: [{ jobId: 'job-capped', sameField: true, reason: 'sesuai bidang' }],
       })
-    const request = JSON.parse(prompt ?? '{}') as {
-      job?: { id: string }
-      jobs?: { jobId: string; strengths?: unknown }[]
-    }
+    const request = JSON.parse(prompt ?? '{}') as { job?: { id: string } }
     if (request.job) {
-      return JSON.stringify({ assessments: [assessment, dockerGap], modelScore: 90, verdict })
-    }
-    if (request.jobs?.[0]?.strengths) {
-      return JSON.stringify({
-        jobs: [
-          {
-            jobId: 'job-capped',
-            verdict: 'Kamu cocok di TypeScript, tapi Docker masih perlu dipelajari.',
-          },
-        ],
-      })
+      return JSON.stringify({ assessments: [assessment, dockerGap] })
     }
     return JSON.stringify({ jobs: [] })
   })
@@ -1303,28 +2370,19 @@ test('a required missing skill caps the displayed score at 50', async () => {
   }
 
   const result = output.jobs[0]!
-  assert.equal(result.modelScoreRaw, 90)
   assert.equal(result.score, 50)
-  assert.equal(result.cappedBy, 50)
   assert.ok(result.gaps.some((gap) => gap.skill === 'Docker'))
+  assert.match(result.verdict, /Docker/)
 })
 
-test('a job with no gaps keeps the model score uncapped', async () => {
+test('a job with all required matches scores 100 and has no gaps', async () => {
   const { model } = createStubModel((call, prompt) => {
     if (call === 1)
       return JSON.stringify({
         candidates: [{ jobId: 'job-uncapped', sameField: true, reason: 'sesuai bidang' }],
       })
-    const request = JSON.parse(prompt ?? '{}') as {
-      job?: { id: string }
-      jobs?: { jobId: string; strengths?: unknown }[]
-    }
-    if (request.job) return JSON.stringify({ assessments: [assessment], modelScore: 80, verdict })
-    if (request.jobs?.[0]?.strengths) {
-      return JSON.stringify({
-        jobs: [{ jobId: 'job-uncapped', verdict: 'Kamu sudah cocok untuk role ini.' }],
-      })
-    }
+    const request = JSON.parse(prompt ?? '{}') as { job?: { id: string } }
+    if (request.job) return JSON.stringify({ assessments: [assessment] })
     return JSON.stringify({ jobs: [] })
   })
   const pipeline = createRecommendJobsPipeline({
@@ -1338,53 +2396,28 @@ test('a job with no gaps keeps the model score uncapped', async () => {
   }
 
   const result = output.jobs[0]!
-  assert.equal(result.modelScoreRaw, 80)
-  assert.equal(result.score, 80)
-  assert.equal(result.cappedBy, null)
+  assert.equal(result.score, 100)
   assert.deepEqual(result.gaps, [])
 })
 
-test('the verdict prompt receives only the displayed strengths and gaps', async () => {
+test('the verdict is derived from the displayed strengths and gaps', async () => {
   const dockerGap = {
     requirementId: 'r2',
     shortLabel: 'Docker',
-    kind: 'skill' as const,
     status: 'missing_evidence' as const,
     evidenceIds: [],
     evidenceQuote: '',
     explanation: 'No explicit evidence of Docker was supplied.',
     suggestedLearning: 'Coba satu proyek kecil dengan Docker.',
   }
-  let verdictPrompt = ''
-  const { model } = createStubModel((call, prompt) => {
+  const { model, stats } = createStubModel((call, prompt) => {
     if (call === 1)
       return JSON.stringify({
         candidates: [{ jobId: 'job-verdict-input', sameField: true, reason: 'sesuai bidang' }],
       })
-    const request = JSON.parse(prompt ?? '{}') as {
-      job?: { id: string }
-      jobs?: { jobId: string; strengths?: unknown }[]
-    }
-    if (request.job) {
-      return JSON.stringify({ assessments: [assessment, dockerGap], modelScore: 80, verdict })
-    }
-    if (request.jobs?.[0]?.strengths) {
-      verdictPrompt = prompt ?? ''
-      return JSON.stringify({
-        jobs: [
-          {
-            jobId: 'job-verdict-input',
-            verdict: 'Kamu sudah cocok di TypeScript untuk role ini.',
-          },
-        ],
-      })
-    }
-    // The skills explainer deliberately omits the required Docker gap.
-    return JSON.stringify({
-      jobs: [
-        { jobId: 'job-verdict-input', strengths: [{ skill: 'TypeScript' }], gaps: [] },
-      ],
-    })
+    const request = JSON.parse(prompt ?? '{}') as { job?: { id: string } }
+    if (request.job) return JSON.stringify({ assessments: [assessment, dockerGap] })
+    return JSON.stringify({ jobs: [] })
   })
   const pipeline = createRecommendJobsPipeline({
     userId: 'fixture-user',
@@ -1412,29 +2445,26 @@ test('the verdict prompt receives only the displayed strengths and gaps', async 
   }
 
   const result = output.jobs[0]!
-  const verdictInput = JSON.parse(verdictPrompt) as {
-    jobs: {
-      jobId: string
-      strengths: { skill: string }[]
-      gaps: { skill: string; action: string }[]
-      experienceNotes: string[]
-    }[]
-  }
-  const entry = verdictInput.jobs[0]!
-  assert.deepEqual(entry.strengths, result.strengths)
-  assert.deepEqual(entry.gaps, result.gaps)
-  assert.deepEqual(entry.experienceNotes, result.experienceNotes)
-  // The omitted required skill never reaches the verdict prompt.
-  assert.equal(verdictPrompt.includes('Docker'), false)
-  assert.equal(verdictPrompt.includes('assessments'), false)
-  assert.equal(result.verdict, 'Kamu sudah cocok di TypeScript untuk role ini.')
+  assert.deepEqual(
+    result.strengths.map((strength) => strength.skill),
+    ['TypeScript'],
+  )
+  assert.deepEqual(
+    result.gaps.map((gap) => gap.skill),
+    ['Docker'],
+  )
+  // No separate verdict model call: the sentence names exactly the displayed lists.
+  assert.equal(stats().calls, 2)
+  assert.equal(
+    result.verdict,
+    'Kamu sudah cocok di TypeScript, tapi Docker masih perlu dipelajari.',
+  )
 })
 
 test('an optional partial skill appears in gaps', async () => {
   const optionalPartial = {
     requirementId: 'r2',
     shortLabel: 'Docker',
-    kind: 'skill' as const,
     status: 'partial' as const,
     evidenceIds: ['e1'],
     evidenceQuote: 'TypeScript',
@@ -1446,28 +2476,11 @@ test('an optional partial skill appears in gaps', async () => {
       return JSON.stringify({
         candidates: [{ jobId: 'job-optional-partial', sameField: true, reason: 'sesuai bidang' }],
       })
-    const request = JSON.parse(prompt ?? '{}') as {
-      job?: { id: string }
-      jobs?: { jobId: string; strengths?: unknown }[]
-    }
+    const request = JSON.parse(prompt ?? '{}') as { job?: { id: string } }
     if (request.job) {
-      return JSON.stringify({
-        assessments: [assessment, optionalPartial],
-        modelScore: 90,
-        verdict,
-      })
+      return JSON.stringify({ assessments: [assessment, optionalPartial] })
     }
-    if (request.jobs?.[0]?.strengths) {
-      return JSON.stringify({
-        jobs: [{ jobId: 'job-optional-partial', verdict: 'Kamu sudah cocok untuk role ini.' }],
-      })
-    }
-    // The explainer omits the optional partial gap; the pipeline must restore it.
-    return JSON.stringify({
-      jobs: [
-        { jobId: 'job-optional-partial', strengths: [{ skill: 'TypeScript' }], gaps: [] },
-      ],
-    })
+    return JSON.stringify({ jobs: [] })
   })
   const pipeline = createRecommendJobsPipeline({
     userId: 'fixture-user',
@@ -1499,10 +2512,12 @@ test('an optional partial skill appears in gaps', async () => {
     result.gaps.map((gap) => gap.skill),
     ['Docker'],
   )
-  assert.deepEqual(result.strengths, [{ skill: 'TypeScript' }])
-  // Optional partials do not cap the score; only required gaps do.
-  assert.equal(result.score, 90)
-  assert.equal(result.cappedBy, null)
+  assert.deepEqual(
+    result.strengths.map((strength) => strength.skill),
+    ['TypeScript'],
+  )
+  // Optional partials do not lower the required-coverage score.
+  assert.equal(result.score, 100)
 })
 
 /** Run a pipeline with a controlled RECOMMEND_DEBUG value, then restore it. */
@@ -1521,20 +2536,9 @@ async function withDebugFlag<T>(value: string | undefined, run: () => Promise<T>
 test('RECOMMEND_DEBUG adds one trace entry per extracted requirement', async () => {
   const longRequirement =
     'Deploy and operate production-grade containerized services on Kubernetes clusters across multiple regions'
-  const personalityAssessment = {
-    requirementId: 'r2',
-    shortLabel: 'Master data',
-    kind: 'skill' as const,
-    status: 'missing_evidence' as const,
-    evidenceIds: [],
-    evidenceQuote: '',
-    explanation: 'No explicit evidence of this trait was supplied.',
-    suggestedLearning: '',
-  }
   const optionalMissing = {
     requirementId: 'r4',
     shortLabel: 'Docker',
-    kind: 'skill' as const,
     status: 'missing_evidence' as const,
     evidenceIds: [],
     evidenceQuote: '',
@@ -1544,7 +2548,6 @@ test('RECOMMEND_DEBUG adds one trace entry per extracted requirement', async () 
   const inventedQuote = {
     requirementId: 'r5',
     shortLabel: 'Kubernetes',
-    kind: 'skill' as const,
     status: 'match' as const,
     evidenceIds: ['e1'],
     evidenceQuote: 'deep production Kubernetes experience across many regions',
@@ -1555,7 +2558,6 @@ test('RECOMMEND_DEBUG adds one trace entry per extracted requirement', async () 
     const request = JSON.parse(prompt ?? '{}') as {
       candidates?: unknown
       job?: unknown
-      jobs?: { assessments?: unknown; strengths?: unknown }[]
     }
     if (request.candidates) {
       return JSON.stringify({
@@ -1563,22 +2565,9 @@ test('RECOMMEND_DEBUG adds one trace entry per extracted requirement', async () 
       })
     }
     if (request.job) {
-      return JSON.stringify({
-        assessments: [assessment, personalityAssessment, optionalMissing, inventedQuote],
-        modelScore: 90,
-        verdict,
-      })
+      return JSON.stringify({ assessments: [assessment, optionalMissing, inventedQuote] })
     }
-    if (request.jobs?.[0]?.strengths) return JSON.stringify({ jobs: [] })
-    return JSON.stringify({
-      jobs: [
-        {
-          jobId: 'job-debug',
-          strengths: [{ skill: 'TypeScript' }],
-          gaps: [{ skill: 'Kubernetes', action: 'Latih Kubernetes.' }],
-        },
-      ],
-    })
+    return JSON.stringify({ jobs: [] })
   })
   const pipeline = createRecommendJobsPipeline({
     userId: 'fixture-user',
@@ -1634,9 +2623,8 @@ test('RECOMMEND_DEBUG adds one trace entry per extracted requirement', async () 
   })
 
   const result = output.jobs[0]!
-  assert.equal(result.modelScoreRaw, 90)
-  assert.equal(result.cappedBy, 50)
-  assert.equal(result.computedScore, 40)
+  // One required match and one required downgraded gap: 50% required coverage.
+  assert.equal(result.score, 50)
 
   const trace = result.debugTrace!
   assert.equal(trace.length, 5)
@@ -1649,14 +2637,16 @@ test('RECOMMEND_DEBUG adds one trace entry per extracted requirement', async () 
     status: 'match',
     reclassified: false,
     downgraded: false,
+    sourceRequirementIds: ['r1'],
+    conceptIds: ['r1'],
     shownIn: 'strengths',
   })
 
   const reclassified = trace.find((entry) => entry.text === 'Enjoys diving into master data')!
-  assert.equal(reclassified.kind, 'skill')
-  assert.equal(reclassified.status, 'missing_evidence')
+  assert.equal(reclassified.kind, 'other')
+  assert.equal(reclassified.status, 'not_compared')
   assert.equal(reclassified.reclassified, true)
-  assert.equal(reclassified.reclassifyReason, 'personality pattern')
+  assert.equal(reclassified.reclassifyReason, 'work condition, trait, or preference wording')
   assert.equal(reclassified.downgraded, false)
   assert.equal(reclassified.shownIn, 'dropped')
 
@@ -1668,6 +2658,9 @@ test('RECOMMEND_DEBUG adds one trace entry per extracted requirement', async () 
     status: 'not_compared',
     reclassified: false,
     downgraded: false,
+    sourceRequirementIds: ['r3'],
+    conceptIds: [],
+    excludedReason: 'tenure or experience wording',
     shownIn: 'experienceNotes',
   })
 
@@ -1690,7 +2683,6 @@ test('a disabled RECOMMEND_DEBUG flag leaves the job payload unchanged', async (
     const request = JSON.parse(prompt ?? '{}') as {
       candidates?: unknown
       job?: unknown
-      jobs?: { strengths?: unknown }[]
     }
     if (request.candidates) {
       return JSON.stringify({
@@ -1698,9 +2690,8 @@ test('a disabled RECOMMEND_DEBUG flag leaves the job payload unchanged', async (
       })
     }
     if (request.job) {
-      return JSON.stringify({ assessments: [assessment], modelScore: 80, verdict })
+      return JSON.stringify({ assessments: [assessment] })
     }
-    if (request.jobs?.[0]?.strengths) return JSON.stringify({ jobs: [] })
     return JSON.stringify({ jobs: [] })
   })
   const pipeline = createRecommendJobsPipeline({
@@ -1719,8 +2710,327 @@ test('a disabled RECOMMEND_DEBUG flag leaves the job payload unchanged', async (
   const result = output.jobs[0]!
   assert.equal('debugTrace' in result, false)
   assert.doesNotMatch(JSON.stringify(result), /debugTrace/)
-  // The score diagnostics that predate this flag are still present.
-  assert.equal(result.modelScoreRaw, 80)
-  assert.equal(result.cappedBy, null)
-  assert.equal(result.computedScore, 100)
+  assert.equal(result.score, 100)
+})
+
+test('accounting and tax skills survive while generic number and priority wording is excluded', async () => {
+  let assessmentPrompt = ''
+  const { model } = createStubModel((call, prompt) => {
+    if (call === 1)
+      return JSON.stringify({
+        candidates: [{ jobId: 'job-accounting', sameField: true, reason: 'sesuai bidang' }],
+      })
+    const request = JSON.parse(prompt ?? '{}') as {
+      job?: { requirements: { id: string; text: string }[] }
+    }
+    if (request.job) {
+      assessmentPrompt = prompt ?? ''
+      return JSON.stringify({
+        assessments: request.job.requirements.map((requirement) => {
+          const isErp = /ERP/i.test(requirement.text)
+          const isTax = /PPh/i.test(requirement.text)
+          return {
+            requirementId: requirement.id,
+            status: 'match' as const,
+            evidenceIds: [isErp ? 'e1' : isTax ? 'e2' : 'e3'],
+            evidenceQuote: isErp ? 'ERP' : isTax ? 'PPh 21' : 'e-Faktur',
+            explanation: 'Explicit evidence for this requirement.',
+            suggestedLearning: '',
+          }
+        }),
+      })
+    }
+    return JSON.stringify({ jobs: [] })
+  })
+  const pipeline = createRecommendJobsPipeline({
+    userId: 'fixture-user',
+    jobs: {
+      async findCandidates() {
+        return [
+          {
+            id: 'job-accounting',
+            title: 'Fictional Accounting Role',
+            company: 'Fictional Fixture Co',
+            fictional: true,
+            requirements: [
+              { id: 'r1', text: 'Menguasai ERP dan PPh 21', importance: 'required' },
+              { id: 'r2', text: 'Terbiasa bekerja dengan angka', importance: 'required' },
+              { id: 'r3', text: 'Mampu menetapkan skala prioritas', importance: 'required' },
+              { id: 'r4', text: 'Menguasai e-Faktur', importance: 'required' },
+            ],
+          } satisfies RecommendationJob,
+        ]
+      },
+    },
+    model: () => model,
+  })
+
+  const { output } = (await pipeline.run({
+    input: { experience: [], additionalSkills: ['ERP', 'PPh 21', 'e-Faktur'] },
+  })) as { output: { jobs: ExplainedJobOutput[] } }
+
+  const result = output.jobs[0]!
+  assert.deepEqual(
+    result.requirements.map((requirement) => requirement.id),
+    ['r1#1', 'r1#2', 'r4'],
+  )
+  assert.deepEqual(
+    result.strengths.map((strength) => strength.skill),
+    ['ERP', 'PPh 21', 'e-Faktur'],
+  )
+  assert.deepEqual(result.gaps, [])
+  assert.equal(result.score, 100)
+  // Generic nouns such as "angka" and "skala prioritas" never reach assessment,
+  // the card, or the score.
+  assert.doesNotMatch(assessmentPrompt, /angka|skala prioritas/i)
+  assert.doesNotMatch(JSON.stringify(result), /angka|skala prioritas/i)
+})
+
+test('a blank target role rejects senior hotel and security roles for a chemical CV', async () => {
+  let relevanceCandidates: string[] = []
+  const { model } = createStubModel((_call, prompt) => {
+    const request = JSON.parse(prompt ?? '{}') as {
+      candidates?: { jobId: string }[]
+      job?: { requirements: { id: string }[] }
+    }
+    if (request.candidates) {
+      relevanceCandidates = request.candidates.map((candidate) => candidate.jobId)
+      return JSON.stringify({
+        candidates: request.candidates.map(({ jobId }) => ({
+          jobId,
+          sameField: true,
+          reason: 'model tidak yakin',
+        })),
+      })
+    }
+    if (request.job)
+      return JSON.stringify({
+        assessments: request.job.requirements.map((requirement) => ({
+          requirementId: requirement.id,
+          status: 'match' as const,
+          evidenceIds: ['e1'],
+          evidenceQuote: 'Process optimization',
+          explanation: 'Explicit process engineering evidence.',
+          suggestedLearning: '',
+        })),
+      })
+    return JSON.stringify({ jobs: [] })
+  })
+  const pipeline = createRecommendJobsPipeline({
+    userId: 'fixture-user',
+    jobs: {
+      async findCandidates() {
+        return [
+          {
+            id: 'job-process',
+            title: 'Senior Process Engineer',
+            company: 'Fictional Chemical Co',
+            fictional: true,
+            descriptionText: 'Process engineering in a chemical manufacturing plant.',
+            requirements: [
+              {
+                id: 'r1',
+                text: 'Process optimization in chemical manufacturing',
+                importance: 'required',
+              },
+            ],
+          } satisfies RecommendationJob,
+          {
+            id: 'job-hotel',
+            title: 'Director of Operations',
+            company: 'Fictional Hotel Co',
+            fictional: true,
+            descriptionText: 'Luxury hotel and hospitality management.',
+            requirements: [
+              { id: 'r1', text: 'Hotel operations management', importance: 'required' },
+            ],
+          } satisfies RecommendationJob,
+          {
+            id: 'job-security',
+            title: 'Information Security Manager',
+            company: 'Fictional Security Co',
+            fictional: true,
+            descriptionText: 'Information security and network defense.',
+            requirements: [
+              {
+                id: 'r1',
+                text: 'Network security and firewall management',
+                importance: 'required',
+              },
+            ],
+          } satisfies RecommendationJob,
+        ]
+      },
+    },
+    model: () => model,
+  })
+
+  const { output } = (await pipeline.run({
+    input: {
+      level: 'senior',
+      experience: [
+        {
+          description:
+            'Senior Chemical Engineer with 8 years in chemical manufacturing. Managed production lines, process safety, and quality control in a chemical plant. Led process optimization and P&ID review.',
+          responsibilities: [],
+          achievements: [],
+        },
+      ],
+      additionalSkills: [],
+    },
+  })) as {
+    output: {
+      jobs: ExplainedJobOutput[]
+      rejectedJobs: { id: string; reason: string }[]
+    }
+  }
+
+  // Seniority compatibility alone is not relevance: only the chemical process
+  // role passes the deterministic CV anchor gate, so only it reaches screening.
+  assert.deepEqual(
+    output.jobs.map((job) => job.id),
+    ['job-process'],
+  )
+  assert.deepEqual(relevanceCandidates, ['job-process'])
+  const rejectedIds = output.rejectedJobs.map((job) => job.id)
+  assert.ok(rejectedIds.includes('job-hotel'))
+  assert.ok(rejectedIds.includes('job-security'))
+  assert.ok(
+    output.rejectedJobs
+      .filter((job) => job.id === 'job-hotel' || job.id === 'job-security')
+      .every((job) => job.reason === 'no CV evidence for this role or field'),
+  )
+})
+
+test('the final payload caps strengths at four and gaps at three and reports overflow', async () => {
+  const matched = ['SQL', 'Excel', 'Python', 'Docker', 'AWS', 'Git']
+  const missing = ['Kubernetes', 'Terraform', 'Golang', 'Java', 'C#']
+  const { model } = createStubModel((_call, prompt) => {
+    const request = JSON.parse(prompt ?? '{}') as {
+      candidates?: { jobId: string }[]
+      job?: { requirements: { id: string; text: string }[] }
+    }
+    if (request.candidates)
+      return JSON.stringify({
+        candidates: request.candidates.map(({ jobId }) => ({
+          jobId,
+          sameField: true,
+          reason: 'sesuai bidang',
+        })),
+      })
+    if (request.job)
+      return JSON.stringify({
+        assessments: request.job.requirements.map((requirement) => {
+          const skill = matched.find((candidate) =>
+            requirement.text.toLowerCase().includes(candidate.toLowerCase()),
+          )
+          return skill
+            ? {
+                requirementId: requirement.id,
+                status: 'match' as const,
+                evidenceIds: [`e${matched.indexOf(skill) + 1}`],
+                evidenceQuote: skill,
+                explanation: 'Explicit evidence for this requirement.',
+                suggestedLearning: '',
+              }
+            : {
+                requirementId: requirement.id,
+                status: 'missing_evidence' as const,
+                evidenceIds: [],
+                evidenceQuote: '',
+                explanation: 'No evidence for this requirement.',
+                suggestedLearning: 'Pelajari skill ini.',
+              }
+        }),
+      })
+    return JSON.stringify({ jobs: [] })
+  })
+  const pipeline = createRecommendJobsPipeline({
+    userId: 'fixture-user',
+    jobs: {
+      async findCandidates() {
+        return [
+          {
+            id: 'job-wide',
+            title: 'Fictional Data Platform Role',
+            company: 'Fictional Fixture Co',
+            fictional: true,
+            requirements: [...matched, ...missing].map((skill, index) => ({
+              id: `r${index + 1}`,
+              text: skill,
+              importance: 'required' as const,
+            })),
+          } satisfies RecommendationJob,
+        ]
+      },
+    },
+    model: () => model,
+  })
+
+  const { output } = (await pipeline.run({
+    input: { experience: [], additionalSkills: matched },
+  })) as {
+    output: {
+      jobs: (ExplainedJobOutput & { strengthOverflow: number; gapOverflow: number })[]
+    }
+  }
+
+  const result = output.jobs[0]!
+  assert.deepEqual(
+    result.strengths.map((strength) => strength.skill),
+    ['SQL', 'Excel', 'Python', 'Docker'],
+  )
+  assert.deepEqual(
+    result.gaps.map((gap) => gap.skill),
+    ['Kubernetes', 'Terraform', 'Golang'],
+  )
+  assert.equal(result.strengthOverflow, 2)
+  assert.equal(result.gapOverflow, 2)
+  assert.equal(
+    result.verdict,
+    'Kamu sudah cocok di SQL, Excel, Python, dan Docker, tapi Kubernetes, Terraform, dan Golang masih perlu dipelajari.',
+  )
+  assert.ok(
+    Math.abs(result.score - (matched.length / (matched.length + missing.length)) * 100) < 1e-9,
+  )
+  // The verdict only names the same capped skills shown on the card.
+  assert.doesNotMatch(result.verdict, /AWS|Java|C#/)
+})
+
+test('fragmented source requirements are rejected instead of becoming invented skills', async () => {
+  const { model, stats } = createStubModel(() => JSON.stringify({ jobs: [] }))
+  const pipeline = createRecommendJobsPipeline({
+    userId: 'fixture-user',
+    jobs: {
+      async findCandidates() {
+        return [
+          {
+            id: 'job-fragments',
+            title: 'Fictional Fragment Role',
+            company: 'Fictional Fixture Co',
+            fictional: true,
+            requirements: [
+              { id: 'r1', text: 'dan', importance: 'required' },
+              { id: 'r2', text: '...', importance: 'required' },
+              { id: 'r3', text: 'dll', importance: 'required' },
+              { id: 'r4', text: 'Menguasai', importance: 'required' },
+              { id: 'r5', text: 'Terbiasa bekerja dengan angka', importance: 'required' },
+            ],
+          } satisfies RecommendationJob,
+        ]
+      },
+    },
+    model: () => model,
+  })
+
+  const { output } = (await pipeline.run({ input })) as {
+    output: { jobs: unknown[]; rejectedJobs: { id: string; reason: string }[] }
+  }
+
+  assert.deepEqual(output.jobs, [])
+  assert.deepEqual(output.rejectedJobs, [
+    { id: 'job-fragments', reason: 'no comparable skill requirements' },
+  ])
+  // No assessment or relevance call is made for a job with no usable concept.
+  assert.equal(stats().calls, 0)
 })

@@ -1,6 +1,11 @@
 # 0071: Let the comparison model decide the displayed job-fit score
 
-Status: accepted
+Status: superseeded
+
+Superseded by
+[0083](0083-assess-each-job-once-and-derive-score-lists-and-verdict.md): the
+assessment model no longer returns a score, and the displayed score is required
+skill coverage derived from validated assessments.
 
 Revised by
 [0075](0075-cap-the-score-and-generate-the-verdict-from-filtered-skill-lists.md):
@@ -80,6 +85,9 @@ available for debugging, regression tests, and evals.
   scoring and output-contract rules, but the number of model calls is unchanged.
 
 ## Notes
+
+Superseded by [0083](0083-assess-each-job-once-and-derive-score-lists-and-verdict.md),
+which replaces the model score with deterministic required-skill coverage.
 
 This record revises the score clauses of records
 [0018](0018-add-job-recommendation-pipeline.md),

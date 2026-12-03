@@ -1,6 +1,11 @@
 # 0075: Cap the score and generate the verdict from filtered skill lists
 
-Status: accepted
+Status: superseeded
+
+Superseded by
+[0083](0083-assess-each-job-once-and-derive-score-lists-and-verdict.md): the cap
+and the separate verdict call are removed. The score is required-skill coverage
+and the verdict is derived from the same displayed lists.
 
 ## Context
 
@@ -19,10 +24,10 @@ required assessments.
   - any required partial: cap at 70;
   - any required missing evidence: cap at 50;
   - more than half of required skills missing evidence: cap at 35.
-  When several rules apply, the lowest cap wins. Store the raw model value as
-  `modelScoreRaw` and the binding cap as `cappedBy`; `cappedBy` is null when no cap
-  lowered the score. The same cap applies when the displayed score falls back to
-  `computedScore`.
+    When several rules apply, the lowest cap wins. Store the raw model value as
+    `modelScoreRaw` and the binding cap as `cappedBy`; `cappedBy` is null when no cap
+    lowered the score. The same cap applies when the displayed score falls back to
+    `computedScore`.
 - Build strengths and gaps first. An optional skill with status `partial` is a
   gap just like a required partial, so it cannot vanish from both sections. If the
   explainer omits an optional partial, append it deterministically from the
@@ -54,6 +59,8 @@ required assessments.
   validated assessment label and action text, so it cannot invent a skill.
 
 ## Notes
+
+Superseded by [0083](0083-assess-each-job-once-and-derive-score-lists-and-verdict.md).
 
 Extends [0071](0071-let-the-comparison-model-decide-the-displayed-score.md)
 (displayed score), [0067](0067-add-one-skills-only-explanation-call-per-result-set.md)

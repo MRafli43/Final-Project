@@ -15,7 +15,12 @@ const minReadableCvChars = 200
 const maxCvChunkChars = 2000
 const maxCvChunks = 10
 const maxTargetRoleChars = 120
-const levelValues = new Set(['junior', 'mid', 'senior'])
+const levelValues = ['junior', 'mid', 'senior'] as const
+type Level = (typeof levelValues)[number]
+
+function isLevel(value: string): value is Level {
+  return (levelValues as readonly string[]).includes(value)
+}
 
 const errors = {
   production: 'CV recommendations are unavailable in production',
@@ -36,7 +41,9 @@ const errors = {
 
 type CvStage = 'multipart-parse' | 'file-validate' | 'pdf-extract' | 'chunk' | 'recommend-run'
 
-type CvValidation = { cv: File; targetRole: string } | { error: string; status: 400 | 413 }
+type CvValidation =
+  | { cv: File; targetRole: string; level?: Level }
+  | { error: string; status: 400 | 413 }
 
 type StageOutcome<T> = { ok: true; value: T } | { ok: false }
 
@@ -259,8 +266,10 @@ export function createCvRecommendRoute(
           if (targetRole.length > maxTargetRoleChars) {
             return { error: errors.invalidFields, status: 400 }
           }
-          if (rawLevel !== undefined && !levelValues.has(rawLevel.trim())) {
-            return { error: errors.invalidFields, status: 400 }
+          if (rawLevel !== undefined) {
+            const level = rawLevel.trim()
+            if (!isLevel(level)) return { error: errors.invalidFields, status: 400 }
+            return { cv, targetRole, level }
           }
 
           return { cv, targetRole }
@@ -271,7 +280,7 @@ export function createCvRecommendRoute(
       if ('error' in validation.value) {
         return c.json({ error: validation.value.error }, validation.value.status)
       }
-      const { cv, targetRole } = validation.value
+      const { cv, targetRole, level } = validation.value
 
       const extracted = await runStage('pdf-extract', async () => (await extractor(cv)).trim(), [
         cv.name,
@@ -288,6 +297,7 @@ export function createCvRecommendRoute(
 
       const input: RecommendationInput = {
         ...(targetRole.length > 0 ? { targetRole } : {}),
+        ...(level !== undefined ? { level } : {}),
         experience: chunks.map((description) => ({
           description,
           responsibilities: [],

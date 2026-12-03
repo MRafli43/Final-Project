@@ -2,6 +2,16 @@
 
 Status: accepted
 
+Revised by
+[0083](0083-assess-each-job-once-and-derive-score-lists-and-verdict.md): the
+per-job verdict still exists, but it is generated from the displayed lists rather
+than returned by the assessment model. The compact display label also remains,
+but it is derived deterministically from the normalized requirement concept;
+`kind` is classified deterministically outside the model, and the model's
+`shortLabel`/`kind` fields are optional and ignored for display. The label and
+per-job verdict concepts still apply; the model-supplied label and verdict
+implementation below does not.
+
 Revised by [0071](0071-let-the-comparison-model-decide-the-displayed-score.md):
 the comparison now returns a model-decided 0-100 `modelScore` for display, so
 the "no model score" rule and the claim that the code-computed score remains

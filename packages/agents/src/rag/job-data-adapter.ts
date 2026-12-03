@@ -126,6 +126,34 @@ function isExpired(expiresAt: string | null, now: number): boolean {
 }
 
 /**
+ * A source-entered amount has at most two decimal places. Longer fractional
+ * precision is the signature of an actor-side currency conversion: the Kalibrr
+ * dataset is scoped to Indonesia but stores PHP amounts such as
+ * 24554.903990419618. That converted value cannot be verified against a source
+ * currency, so drop the whole salary block instead of guessing a currency or
+ * performing a blind conversion.
+ */
+function isSourcePlausibleAmount(value: number): boolean {
+  if (!Number.isFinite(value) || value < 0) return false
+  return Math.abs(value * 100 - Math.round(value * 100)) < 1e-6
+}
+
+type SalaryFields = Pick<RecommendationJob, 'salaryMin' | 'salaryMax' | 'salaryCurrency'>
+
+function verifiedSalaryFields(job: CandidateJob): SalaryFields {
+  const currency = job.salaryCurrency?.trim().toUpperCase()
+  if (!currency) return {}
+  if (job.salaryMin == null && job.salaryMax == null) return {}
+  if (job.salaryMin != null && !isSourcePlausibleAmount(job.salaryMin)) return {}
+  if (job.salaryMax != null && !isSourcePlausibleAmount(job.salaryMax)) return {}
+  return {
+    ...(job.salaryMin != null ? { salaryMin: job.salaryMin } : {}),
+    ...(job.salaryMax != null ? { salaryMax: job.salaryMax } : {}),
+    salaryCurrency: currency,
+  }
+}
+
+/**
  * Load database jobs in the order the vector search returned them, skipping any
  * posting that is missing, expired, or has no saved requirements.
  */
@@ -191,9 +219,7 @@ function loadJobsInRetrievalOrder(
       url: job.url,
       descriptionText: job.descriptionText ?? undefined,
       location: job.location?.trim() || undefined,
-      salaryMin: job.salaryMin ?? undefined,
-      salaryMax: job.salaryMax ?? undefined,
-      salaryCurrency: job.salaryCurrency?.trim() || undefined,
+      ...verifiedSalaryFields(job),
       requirements: requirements.map((requirement) => ({
         id: requirement.id,
         text: requirement.text,
@@ -250,8 +276,17 @@ export function createDatabaseJobDataAdapter(
       }
       abortSignal.throwIfAborted()
 
+      // Qdrant returns descending similarity but does not promise an order for
+      // equal scores. A stable score-then-id sort keeps repeated runs aligned
+      // without changing which candidates are retrieved.
+      const orderedMatches = [...matches].sort(
+        (first, second) =>
+          second.retrievalScore - first.retrievalScore ||
+          (first.jobId < second.jobId ? -1 : first.jobId > second.jobId ? 1 : 0),
+      )
+
       const scores = new Map<string, number>()
-      for (const match of matches) scores.set(match.jobId, match.retrievalScore)
+      for (const match of orderedMatches) scores.set(match.jobId, match.retrievalScore)
       retrievalScores = scores
 
       const loaded = await tagRecommendationStage(
@@ -259,7 +294,7 @@ export function createDatabaseJobDataAdapter(
         'Failed to load job requirements from the database',
         () =>
           loadJobsInRetrievalOrder(
-            matches.map((match) => match.jobId),
+            orderedMatches.map((match) => match.jobId),
             db,
             Date.now(),
           ),

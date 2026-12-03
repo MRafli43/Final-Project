@@ -66,7 +66,9 @@ needs one predictable order and one notice location.
 ## Notes
 
 Revises [0069](0069-render-compact-job-cards-from-explainer-fields.md) for card
-metadata, gap actions, and the notice location. Related records:
+metadata, gap actions, and the notice location. Extended by
+[0080](0080-hide-unverifiable-converted-salaries-and-never-fabricate-a-location.md)
+for unverifiable converted salaries and honest location absence. Related records:
 [0072](0072-drop-jobs-below-a-minimum-displayed-score.md) (threshold and
 `noConfidentMatch`), [0071](0071-let-the-comparison-model-decide-the-displayed-score.md)
 (displayed score), and [0070](0070-screen-candidate-field-relevance-before-comparison.md).

@@ -2,6 +2,13 @@
 
 Status: accepted
 
+Revised by
+[0083](0083-assess-each-job-once-and-derive-score-lists-and-verdict.md): quote
+verification still applies, now together with strict evidence-ID and
+requirement-coverage validation before scoring. The downgrade reason is
+`quote not found in cited evidence`, and unknown or missing evidence references
+are downgraded separately.
+
 ## Context
 
 The comparison model can claim a requirement is matched and cite an existing

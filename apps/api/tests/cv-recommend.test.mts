@@ -177,6 +177,7 @@ test('cv upload truncates to ten chunks and passes the result through', async ()
     assert.equal(calls.length, 1)
     assert.deepEqual(calls[0]!.input, {
       targetRole: 'Backend Engineer',
+      level: 'senior',
       experience: Array.from({ length: 10 }, (_, index) => ({
         description: paragraph(`Section ${index + 1}`),
         responsibilities: [],

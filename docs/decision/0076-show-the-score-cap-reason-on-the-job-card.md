@@ -1,6 +1,10 @@
 # 0076: Show the score cap reason on the job card
 
-Status: accepted
+Status: superseeded
+
+Superseded by
+[0083](0083-assess-each-job-once-and-derive-score-lists-and-verdict.md): the
+score is no longer capped, so `cappedBy` and its card line are removed.
 
 ## Context
 
@@ -33,6 +37,8 @@ card can explain it with one fixed line without exposing assessments.
   a missing skill, or a majority-missing cap.
 
 ## Notes
+
+Superseded by [0083](0083-assess-each-job-once-and-derive-score-lists-and-verdict.md).
 
 Related records:
 [0075](0075-cap-the-score-and-generate-the-verdict-from-filtered-skill-lists.md)

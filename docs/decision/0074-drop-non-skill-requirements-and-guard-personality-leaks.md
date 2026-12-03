@@ -2,6 +2,12 @@
 
 Status: accepted
 
+Revised by
+[0083](0083-assess-each-job-once-and-derive-score-lists-and-verdict.md): the
+classification, display-only experience notes, and personality guard still
+apply. The explainer-filter clause is removed because there is no explainer; the
+guard now runs before the single validated assessment.
+
 ## Context
 
 Requirement classification allows three kinds: `skill`, `experience`, and
@@ -54,6 +60,11 @@ attitude preference as a technical requirement.
   removed without exposing the removed text.
 
 ## Notes
+
+Extended by
+[0079](0079-classify-requirements-by-clause-so-only-concrete-skills-are-scored.md),
+which classifies combined requirements clause by clause while keeping the
+post-comparison personality guard.
 
 Extends [0068](0068-compare-only-classified-skill-requirements.md) (skill-only
 comparison and rejection reasons) and relates to

@@ -1,5 +1,11 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { useId, useState, type ChangeEvent, type FormEvent } from 'react'
+import {
+  capSkillList,
+  jobMetaParts,
+  maxDisplayedGaps,
+  maxDisplayedStrengths,
+} from '../lib/job-card-format'
 
 export const Route = createFileRoute('/')({
   component: HomePage,
@@ -14,18 +20,19 @@ type RecommendedJob = {
   company: string
   source?: string
   url?: string
-  /** Not part of the current route response; rendered only if a response supplies it. */
+  /** Rendered only when the response supplies it; never invented from the source. */
   location?: string
   salaryMin?: number
   salaryMax?: number
   salaryCurrency?: string
   fictional: boolean
   score: number
-  /** The cap that lowered the score, or null/absent when no cap applied. */
-  cappedBy?: number | null
   verdict: string
   strengths?: JobStrength[]
   gaps?: JobGap[]
+  /** Skills the API capped out of the rendered lists. */
+  strengthOverflow?: number
+  gapOverflow?: number
   /** Display-only experience qualifications; never scored. */
   experienceNotes?: string[]
 }
@@ -55,28 +62,8 @@ const messages = {
 
 const truncatedNotice = 'Hanya bagian pertama CV yang digunakan karena batas panjang.'
 
-const salaryFormatter = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 0 })
-
-function salaryAmount(value: number | undefined): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
-}
-
-/**
- * Salary is appended only when a currency is explicitly stored. An unknown
- * currency is printed as its code, never replaced with a guessed symbol.
- */
-function formatSalary(job: RecommendedJob): string | undefined {
-  const currency = job.salaryCurrency?.trim().toUpperCase()
-  if (currency === undefined || currency.length === 0) return undefined
-  const min = salaryAmount(job.salaryMin)
-  const max = salaryAmount(job.salaryMax)
-  if (min === undefined && max === undefined) return undefined
-
-  const prefix = currency === 'IDR' ? 'Rp' : currency
-  const lower = min === undefined ? undefined : `${prefix} ${salaryFormatter.format(min)}`
-  const upper = max === undefined ? undefined : `${prefix} ${salaryFormatter.format(max)}`
-  const range = lower !== undefined && upper !== undefined ? `${lower} – ${upper}` : (lower ?? upper)!
-  return `${range} / bulan`
+function positiveCount(value: number | undefined): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0
 }
 
 function safeHttpUrl(value: string | undefined): string | undefined {
@@ -326,27 +313,29 @@ function RecommendationJobCard({ job }: { job: RecommendedJob }) {
   const scoreValue = Number.isFinite(job.score) ? job.score : 0
   const barPercent = Math.min(100, Math.max(0, scoreValue))
   const scoreLabel = `${scoreValue.toFixed(1)}% cocok`
-  const cappedBy =
-    typeof job.cappedBy === 'number' && Number.isFinite(job.cappedBy) ? job.cappedBy : null
   const verdict = typeof job.verdict === 'string' ? job.verdict.trim() : ''
-  const strengths = Array.isArray(job.strengths)
+  const strengthSkills = Array.isArray(job.strengths)
     ? job.strengths
         .map((item) => (typeof item?.skill === 'string' ? item.skill.trim() : ''))
         .filter((skill) => skill.length > 0)
     : []
-  const gaps = Array.isArray(job.gaps)
+  const gapSkills = Array.isArray(job.gaps)
     ? job.gaps
         .map((item) => (typeof item?.skill === 'string' ? item.skill.trim() : ''))
         .filter((skill) => skill.length > 0)
     : []
+  const cappedStrengths = capSkillList(strengthSkills, maxDisplayedStrengths)
+  const cappedGaps = capSkillList(gapSkills, maxDisplayedGaps)
+  const strengths = cappedStrengths.items
+  const gaps = cappedGaps.items
+  // Trust the larger count so an older or inconsistent payload still reveals that
+  // more skills exist without ever rendering more than the hard limits.
+  const strengthOverflow = Math.max(cappedStrengths.overflow, positiveCount(job.strengthOverflow))
+  const gapOverflow = Math.max(cappedGaps.overflow, positiveCount(job.gapOverflow))
   const experienceNotes = Array.isArray(job.experienceNotes)
     ? job.experienceNotes.map((note) => note.trim()).filter((note) => note.length > 0)
     : []
-  const salary = formatSalary(job)
-  const metaParts = [job.company, job.source, job.location]
-    .map((value) => value?.trim() ?? '')
-    .filter((value) => value.length > 0)
-  if (salary !== undefined) metaParts.push(salary)
+  const metaParts = jobMetaParts(job)
 
   return (
     <li className="job-card">
@@ -386,24 +375,23 @@ function RecommendationJobCard({ job }: { job: RecommendedJob }) {
         <p className="score-caption">estimasi berbasis bukti, bukan jaminan</p>
       </div>
 
-      {cappedBy !== null ? (
-        <p className="muted">
-          Skor dibatasi karena ada syarat wajib yang belum terbukti di CV-mu.
-        </p>
-      ) : null}
-
       {verdict.length > 0 ? <p className="verdict">{verdict}</p> : null}
 
       <section className="assessment-group">
         <h4>Yang sudah sesuai</h4>
         {strengths.length > 0 ? (
-          <ul>
-            {strengths.map((skill, index) => (
-              <li key={`${skill}-${index}`}>
-                <p className="requirement">{skill}</p>
-              </li>
-            ))}
-          </ul>
+          <>
+            <ul>
+              {strengths.map((skill, index) => (
+                <li key={`${skill}-${index}`}>
+                  <p className="requirement">{skill}</p>
+                </li>
+              ))}
+            </ul>
+            {strengthOverflow > 0 ? (
+              <p className="muted">+{strengthOverflow} skill lain juga sesuai.</p>
+            ) : null}
+          </>
         ) : (
           <p className="muted">Belum ada skill yang cocok terlihat di CV-mu.</p>
         )}
@@ -422,6 +410,9 @@ function RecommendationJobCard({ job }: { job: RecommendedJob }) {
               </li>
             ))}
           </ul>
+          {gapOverflow > 0 ? (
+            <p className="muted">+{gapOverflow} skill lain perlu dipelajari.</p>
+          ) : null}
         </section>
       ) : null}
 

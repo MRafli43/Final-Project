@@ -97,7 +97,7 @@ Related records, replacement links, or deprecation rationale.
 - [0038: Ingest every job that has saved requirements](decision/0038-ingest-every-job-with-saved-requirements.md) — `accepted`
 - [0039: Read existing Glints datasets](decision/0039-read-existing-glints-datasets.md) — `accepted`
 - [0040: Import Glints jobs into SQLite](decision/0040-import-glints-jobs-into-sqlite.md) — `accepted`
-- [0041: Compare the top three candidates in parallel](decision/0041-compare-top-three-candidates-in-parallel.md) — `accepted`
+- [0041: Compare the top three candidates in parallel](decision/0041-compare-top-three-candidates-in-parallel.md) — `superseeded`
 - [0042: Label job provenance per job](decision/0042-label-job-provenance-per-job.md) — `accepted`
 - [0043: Read existing Kalibrr datasets](decision/0043-read-existing-kalibrr-datasets.md) — `accepted`
 - [0044: Import Kalibrr jobs into SQLite](decision/0044-import-kalibrr-jobs-into-sqlite.md) — `accepted`
@@ -123,17 +123,23 @@ Related records, replacement links, or deprecation rationale.
 - [0064: Derive concise recommendation card sections in the platform client](decision/0064-derive-concise-recommendation-card-sections-in-the-platform-client.md) - `superseeded`
 - [0065: Add compact assessment labels and a per-job verdict to recommendation comparisons](decision/0065-add-compact-assessment-labels-and-per-job-verdicts.md) - `accepted`
 - [0066: Verify evidence quotes before trusting a requirement match](decision/0066-verify-evidence-quotes-before-trusting-a-match.md) - `accepted`
-- [0067: Add one skills-only explanation call per recommendation result set](decision/0067-add-one-skills-only-explanation-call-per-result-set.md) - `accepted`
+- [0067: Add one skills-only explanation call per recommendation result set](decision/0067-add-one-skills-only-explanation-call-per-result-set.md) — `superseeded`
 - [0068: Compare only classified skill requirements](decision/0068-compare-only-classified-skill-requirements.md) - `accepted`
 - [0069: Render compact job cards from explainer fields](decision/0069-render-compact-job-cards-from-explainer-fields.md) - `accepted`
 - [0070: Screen candidate field relevance before comparison](decision/0070-screen-candidate-field-relevance-before-comparison.md) - `accepted`
-- [0071: Let the comparison model decide the displayed job-fit score](decision/0071-let-the-comparison-model-decide-the-displayed-score.md) - `accepted`
+- [0071: Let the comparison model decide the displayed job-fit score](decision/0071-let-the-comparison-model-decide-the-displayed-score.md) - `superseeded`
 - [0072: Drop jobs below a minimum displayed score](decision/0072-drop-jobs-below-a-minimum-displayed-score.md) - `accepted`
 - [0073: Refine job card order, salary, and the single notice](decision/0073-refine-job-card-order-salary-and-notice.md) - `accepted`
 - [0074: Drop non-skill requirements and guard against personality leaks](decision/0074-drop-non-skill-requirements-and-guard-personality-leaks.md) - `accepted`
-- [0075: Cap the score and generate the verdict from filtered skill lists](decision/0075-cap-the-score-and-generate-the-verdict-from-filtered-skill-lists.md) - `accepted`
-- [0076: Show the score cap reason on the job card](decision/0076-show-the-score-cap-reason-on-the-job-card.md) - `accepted`
+- [0075: Cap the score and generate the verdict from filtered skill lists](decision/0075-cap-the-score-and-generate-the-verdict-from-filtered-skill-lists.md) - `superseeded`
+- [0076: Show the score cap reason on the job card](decision/0076-show-the-score-cap-reason-on-the-job-card.md) - `superseeded`
 - [0077: Add an opt-in per-job recommendation debug trace](decision/0077-add-an-opt-in-per-job-recommendation-debug-trace.md) - `accepted`
+- [0078: Filter junior titles and separate recommendation pool limits](decision/0078-filter-junior-titles-and-separate-recommendation-pool-limits.md) - `superseeded`
+- [0079: Classify requirements by clause so only concrete skills are scored](decision/0079-classify-requirements-by-clause-so-only-concrete-skills-are-scored.md) - `accepted`
+- [0080: Hide unverifiable converted salaries and never fabricate a location](decision/0080-hide-unverifiable-converted-salaries-and-never-fabricate-a-location.md) - `accepted`
+- [0081: Apply experience-band compatibility to every selected level](decision/0081-apply-experience-band-compatibility-to-every-selected-level.md) - `accepted`
+- [0082: Make repeated recommendation runs deterministic where possible](decision/0082-make-repeated-recommendation-runs-deterministic-where-possible.md) - `accepted`
+- [0083: Assess each job once and derive the score, lists, and verdict](decision/0083-assess-each-job-once-and-derive-score-lists-and-verdict.md) - `accepted`
 
 ## Product records
 

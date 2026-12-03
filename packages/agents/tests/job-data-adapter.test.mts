@@ -16,17 +16,14 @@ const usage = {
 const assessment = {
   requirementId: 'r1',
   shortLabel: 'TypeScript APIs',
-  kind: 'skill' as const,
   status: 'match' as const,
-  evidenceIds: ['e1'],
+  evidenceIds: ['e11'],
   evidenceQuote: 'TypeScript',
   explanation: 'Explicit evidence for this requirement.',
   suggestedLearning: '',
 }
 
-const verdict = 'Kamu sudah cocok dengan syarat ini; buktinya jelas dan cukup.'
-
-/** Offline completion model that records the comparison prompt. */
+/** Offline completion model that records the assessment prompt. */
 function createCaptureModel(onPrompt: (prompt: string) => void): StreamingCompletionModel<unknown> {
   const model = {
     provider: 'fixture',
@@ -47,7 +44,7 @@ function createCaptureModel(onPrompt: (prompt: string) => void): StreamingComple
         choice: [
           {
             type: 'text' as const,
-            text: JSON.stringify({ assessments: [assessment], verdict }),
+            text: JSON.stringify({ assessments: [assessment] }),
           },
         ],
         usage,
@@ -164,16 +161,21 @@ test('retrieval query stays within budget while comparison receives the full pro
     )
   }
 
-  assert.equal(prompts.length, 4)
+  assert.equal(prompts.length, 2)
   const filter = JSON.parse(prompts[0]!) as {
-    evidencedSkills: string[]
+    candidateEvidence: string[]
     candidates: { jobId: string; descriptionText: string; location: string }[]
   }
-  assert.deepEqual(filter.evidencedSkills, additionalSkills)
+  assert.deepEqual(
+    filter.candidateEvidence,
+    [...chunks, ...additionalSkills].map((text) => text.slice(0, 200)),
+  )
   assert.equal(filter.candidates[0]!.jobId, 'job-1')
   assert.equal(filter.candidates[0]!.descriptionText, 'Build TypeScript APIs for the backend.')
   assert.equal(filter.candidates[0]!.location, 'Jakarta')
-  assert.equal(prompts[0]!.includes(chunks[0]!.slice(0, 64)), false)
+  // The relevance screen receives only short evidence excerpts, never the full
+  // 1,900-character CV chunk that assessment receives.
+  assert.equal(prompts[0]!.includes(chunks[0]!.slice(200, 260)), false)
 
   const comparison = JSON.parse(prompts[1]!) as { evidence: { id: string; text: string }[] }
   assert.deepEqual(
@@ -189,4 +191,145 @@ test('retrieval query prioritises role, first description, then skills', () => {
     ['TypeScript'],
   )
   assert.equal(built.query, 'Backend Engineer. First description. TypeScript. Later evidence')
+})
+
+test('converted salaries are omitted while source-entered salaries keep their currency', async () => {
+  const base = {
+    title: 'Accounting Supervisor',
+    company: 'Fixture Co',
+    advertiserName: null,
+    source: 'kalibrr',
+    url: 'https://example.test/job',
+    descriptionText: 'Close the books.',
+    location: null,
+    expiresAt: null,
+  }
+  const jobRows = [
+    {
+      ...base,
+      id: 'job-converted',
+      salaryMin: 24554.903990419618,
+      salaryMax: 35078.434272028026,
+      salaryCurrency: 'PHP',
+    },
+    {
+      ...base,
+      id: 'job-idr',
+      location: 'Bandung',
+      salaryMin: 5_000_000,
+      salaryMax: 6_500_000,
+      salaryCurrency: 'idr',
+    },
+  ]
+  const requirementRows = jobRows.map((job) => ({
+    jobId: job.id,
+    id: 'r1',
+    text: 'Memahami PPN dan PPh',
+    importance: 'required' as const,
+  }))
+  let selectCalls = 0
+  const fakeDb = {
+    select: () => {
+      const rows = selectCalls++ === 0 ? jobRows : requirementRows
+      const chain = {
+        from: () => chain,
+        where: () => chain,
+        orderBy: () => chain,
+        all: () => rows,
+      }
+      return chain
+    },
+  } as unknown as ReturnType<typeof getDb>
+
+  const adapter = createDatabaseJobDataAdapter(fakeDb, async () =>
+    jobRows.map((job, index) => ({
+      jobId: job.id,
+      title: job.title,
+      url: job.url,
+      retrievalScore: 1 - index / 10,
+    })),
+  )
+
+  const jobs = await adapter.findCandidates({
+    userId: 'fixture-user',
+    targetRole: 'Accounting Supervisor',
+    evidence: [{ id: 'e1', text: 'Memahami PPN dan PPh' }],
+    additionalSkills: [],
+    limit: 5,
+    abortSignal: new AbortController().signal,
+  })
+
+  const converted = jobs.find((job) => job.id === 'job-converted')!
+  assert.equal(converted.salaryMin, undefined)
+  assert.equal(converted.salaryMax, undefined)
+  assert.equal(converted.salaryCurrency, undefined)
+  // The Kalibrr row has no stored location, so none is fabricated.
+  assert.equal(converted.location, undefined)
+
+  const idr = jobs.find((job) => job.id === 'job-idr')!
+  assert.equal(idr.salaryMin, 5_000_000)
+  assert.equal(idr.salaryMax, 6_500_000)
+  assert.equal(idr.salaryCurrency, 'IDR')
+  assert.equal(idr.location, 'Bandung')
+})
+
+test('equal retrieval scores keep a stable job-id order between runs', async () => {
+  const ids = ['job-b', 'job-a', 'job-c']
+  const jobRows = ids.map((id) => ({
+    id,
+    title: 'Accountant',
+    company: 'Fixture Co',
+    advertiserName: null,
+    source: 'fixture',
+    url: `https://example.test/${id}`,
+    descriptionText: 'Close the books.',
+    location: 'Jakarta',
+    salaryMin: null,
+    salaryMax: null,
+    salaryCurrency: null,
+    expiresAt: null,
+  }))
+  const requirementRows = ids.map((id) => ({
+    jobId: id,
+    id: 'r1',
+    text: 'Memahami PPN dan PPh',
+    importance: 'required' as const,
+  }))
+  let selectCalls = 0
+  const fakeDb = {
+    select: () => {
+      const rows = selectCalls++ === 0 ? jobRows : requirementRows
+      const chain = {
+        from: () => chain,
+        where: () => chain,
+        orderBy: () => chain,
+        all: () => rows,
+      }
+      return chain
+    },
+  } as unknown as ReturnType<typeof getDb>
+
+  const adapter = createDatabaseJobDataAdapter(fakeDb, async () =>
+    // Same score, deliberately not in id order, as an unstable backend may return.
+    ['job-b', 'job-a', 'job-c'].map((jobId) => ({
+      jobId,
+      title: 'Accountant',
+      url: `https://example.test/${jobId}`,
+      retrievalScore: 0.9,
+    })),
+  )
+
+  const jobs = await adapter.findCandidates({
+    userId: 'fixture-user',
+    targetRole: 'Accounting',
+    evidence: [{ id: 'e1', text: 'Memahami PPN dan PPh' }],
+    additionalSkills: [],
+    limit: 5,
+    abortSignal: new AbortController().signal,
+  })
+
+  assert.deepEqual(
+    jobs.map((job) => job.id),
+    ['job-a', 'job-b', 'job-c'],
+  )
 })

@@ -2,6 +2,16 @@
 
 Status: accepted
 
+Revised by
+[0083](0083-assess-each-job-once-and-derive-score-lists-and-verdict.md): the
+trace is still opt-in and per job, but it now describes the validated assessment
+and final card selection. The `modelScoreRaw`, `cappedBy`, and `computedScore`
+fields are removed; `status` includes `partial` and downgrade reasons are
+recorded on the validated item. Each entry now carries `sourceRequirementIds` and
+`conceptIds`, an `excludedReason` for a non-skill criterion, and a `dropReason`
+when a skill loses a display slot to the four/three cap. This lets a displayed
+skill trace back to the stored source requirement.
+
 ## Context
 
 The recommendation payload shows the final strengths, gaps, and experience
@@ -54,6 +64,8 @@ fate of each requirement.
 - The flag is process-wide. Changing it requires restarting the API process.
 
 ## Notes
+
+Revised by [0083](0083-assess-each-job-once-and-derive-score-lists-and-verdict.md).
 
 Related records:
 [0075](0075-cap-the-score-and-generate-the-verdict-from-filtered-skill-lists.md)

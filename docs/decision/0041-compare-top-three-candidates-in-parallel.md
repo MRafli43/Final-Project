@@ -1,6 +1,6 @@
 # 0041: Compare the top three candidates in parallel
 
-Status: accepted
+Status: superseeded
 
 ## Context
 
@@ -46,6 +46,12 @@ return fewer alternatives per run, which is a recall/product trade-off rather th
 scoring change.
 
 ## Notes
+
+Superseded by
+[0078](0078-filter-junior-titles-and-separate-recommendation-pool-limits.md),
+which replaces the shared three-candidate limit with independent retrieval,
+assessment, and display limits. The concurrency, fail-closed comparison, and
+retrieval tie-break decisions here remain in effect.
 
 Replaces [0018](0018-add-job-recommendation-pipeline.md)'s candidate count, sequential
 comparison, and ID tie-break only; its scoring weights, coverage rules, error

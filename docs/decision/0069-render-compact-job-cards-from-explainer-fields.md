@@ -2,6 +2,14 @@
 
 Status: accepted
 
+Revised by
+[0083](0083-assess-each-job-once-and-derive-score-lists-and-verdict.md): the card
+still reads `strengths` and `gaps` from the response and never from raw
+assessments, but those fields come from one validated per-job assessment instead
+of a separate explainer call. The card also defensively caps strengths at four
+and gaps at three, and shows `strengthOverflow`/`gapOverflow` when more skills
+exist. The composition rules below still apply.
+
 Revised by [0073](0073-refine-job-card-order-salary-and-notice.md): the
 metadata line can append salary, gap actions use a fixed client template, and
 the per-job `dataNotice` footnote is removed in favor of one notice above the

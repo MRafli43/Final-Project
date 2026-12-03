@@ -1,6 +1,11 @@
 # 0067: Add one skills-only explanation call per recommendation result set
 
-Status: accepted
+Status: superseeded
+
+Superseded by
+[0083](0083-assess-each-job-once-and-derive-score-lists-and-verdict.md): the
+separate skills explainer is removed and the card lists are derived from one
+validated per-job assessment.
 
 Revised by [0068](0068-compare-only-classified-skill-requirements.md): `otherUnmet`
 is removed and only skill requirements reach comparison. The remaining decisions
@@ -81,6 +86,9 @@ the result or the request.
   retry behavior or make the endpoint unbounded.
 
 ## Notes
+
+Superseded by [0083](0083-assess-each-job-once-and-derive-score-lists-and-verdict.md),
+which removes the explainer and derives the card from the validated assessment.
 
 Related records: 0018 and 0041 (pipeline and parallel comparison), 0034 (bounded
 comparison output), 0060 (API route timeout), 0065 (short labels, kinds, and

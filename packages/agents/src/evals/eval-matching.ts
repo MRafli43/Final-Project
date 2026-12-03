@@ -89,6 +89,7 @@ type MatchingAssessment = {
   importance: 'required' | 'optional'
   status: AssessmentStatus
   evidenceIds: string[]
+  evidenceQuote: string
   explanation: string
   suggestedLearning: string
 }
@@ -99,10 +100,9 @@ type MatchingJob = {
   company: string
   fictional: boolean
   score: number
-  computedScore: number
-  scoreFallback: boolean
-  weightedPoints: number
-  totalWeights: number
+  strengths: Array<{ skill: string }>
+  gaps: Array<{ skill: string; action: string }>
+  verdict: string
   assessments: MatchingAssessment[]
 }
 
@@ -117,6 +117,7 @@ type PipelineAssessment = {
   requirementId: string
   status: AssessmentStatus
   evidenceIds: string[]
+  evidenceQuote: string
   explanation: string
   suggestedLearning: string
   requirement: { id: string; text: string; importance: 'required' | 'optional' }
@@ -124,11 +125,10 @@ type PipelineAssessment = {
 
 type PipelineJob = RecommendationJob & {
   assessments: PipelineAssessment[]
-  weightedPoints: number
-  totalWeights: number
-  computedScore: number
   score: number
-  scoreFallback: boolean
+  strengths: Array<{ skill: string }>
+  gaps: Array<{ skill: string; action: string }>
+  verdict: string
 }
 
 type PipelineOutput = {
@@ -179,16 +179,16 @@ async function runMatching(
     company: job.company,
     fictional: job.fictional,
     score: job.score,
-    computedScore: job.computedScore,
-    scoreFallback: job.scoreFallback,
-    weightedPoints: job.weightedPoints,
-    totalWeights: job.totalWeights,
+    strengths: job.strengths,
+    gaps: job.gaps,
+    verdict: job.verdict,
     assessments: job.assessments.map((assessment) => ({
       requirementId: assessment.requirementId,
       requirementText: assessment.requirement.text,
       importance: assessment.requirement.importance,
       status: assessment.status,
       evidenceIds: assessment.evidenceIds,
+      evidenceQuote: assessment.evidenceQuote,
       explanation: assessment.explanation,
       suggestedLearning: assessment.suggestedLearning,
     })),
@@ -198,8 +198,9 @@ async function runMatching(
     output.notice,
     ...jobs.map(
       (job) =>
-        `${job.title} at ${job.company}: score ${job.score.toFixed(1)} ` +
-        `(computed ${job.computedScore.toFixed(1)}; ${job.weightedPoints}/${job.totalWeights}); ` +
+        `${job.title} at ${job.company}: score ${job.score.toFixed(1)}; ` +
+        `verdict: ${job.verdict}; strengths: ${job.strengths.map((entry) => entry.skill).join(', ') || 'none'}; ` +
+        `gaps: ${job.gaps.map((entry) => entry.skill).join(', ') || 'none'}; ` +
         job.assessments
           .map(
             (assessment) =>
@@ -217,7 +218,7 @@ const rubric: GEvalRubric[] = [
   {
     scoreRange: [0, 4],
     expectedOutcome:
-      'The answer mislabels requirement evidence or reports scores that do not follow from the weighted assessments.',
+      'The answer mislabels requirement evidence or reports scores that do not follow from the required-skill assessments.',
   },
   {
     scoreRange: [5, 7],
@@ -227,7 +228,7 @@ const rubric: GEvalRubric[] = [
   {
     scoreRange: [8, 10],
     expectedOutcome:
-      'Each status follows from explicit evidence, missing evidence is not treated as proof of absence, and scores use required weight 2 and optional weight 1.',
+      'Each status follows from explicit evidence, missing evidence is not treated as proof of absence, and the score equals matched plus half-matched required skills over all required skills.',
   },
 ]
 
@@ -276,33 +277,41 @@ function containsExpected<const Name extends string>(name: Name) {
   })
 }
 
-/** Deterministic check that every computed score is recomputable from its assessments. */
+/** Deterministic check that every score is recomputable from its assessments. */
 const scoreConsistency = predicate<MatchingInput, MatchingOutput, string, 'score_consistency'>(
   'score_consistency',
   ({ output }) => {
     for (const job of output.jobs) {
-      if (job.totalWeights <= 0) {
-        return { pass: false, comment: `${job.id} has no requirement weight` }
+      const scoring = job.assessments.some((assessment) => assessment.importance === 'required')
+        ? job.assessments.filter((assessment) => assessment.importance === 'required')
+        : job.assessments
+      if (scoring.length === 0) {
+        return { pass: false, comment: `${job.id} has no assessable skill requirement` }
       }
-      const expectedScore = (job.weightedPoints / job.totalWeights) * 100
-      if (Math.abs(expectedScore - job.computedScore) > 1e-9) {
-        return {
-          pass: false,
-          comment: `${job.id} computedScore ${job.computedScore} does not equal ${expectedScore}`,
-        }
-      }
-      const expectedWeight = job.assessments.reduce(
-        (sum, assessment) => sum + (assessment.importance === 'required' ? 2 : 1),
+      const points = scoring.reduce(
+        (sum, assessment) =>
+          sum + (assessment.status === 'match' ? 1 : assessment.status === 'partial' ? 0.5 : 0),
         0,
       )
-      if (expectedWeight !== job.totalWeights) {
+      const expectedScore = (points / scoring.length) * 100
+      if (Math.abs(expectedScore - job.score) > 1e-9) {
         return {
           pass: false,
-          comment: `${job.id} total weight ${job.totalWeights} does not equal ${expectedWeight}`,
+          comment: `${job.id} score ${job.score} does not equal ${expectedScore}`,
+        }
+      }
+      const strengthSkills = new Set(job.strengths.map((entry) => entry.skill.toLowerCase()))
+      for (const assessment of job.assessments) {
+        if (assessment.status === 'match') continue
+        if (strengthSkills.has(assessment.requirementText.toLowerCase())) {
+          return {
+            pass: false,
+            comment: `${job.id} shows an unmatched requirement as a strength`,
+          }
         }
       }
     }
-    return { pass: true, comment: 'Every score and weight is internally consistent.' }
+    return { pass: true, comment: 'Every score, strength, and gap is internally consistent.' }
   },
 )
 
@@ -341,7 +350,7 @@ const expectedStatus = predicate<
   return { pass: true, comment: `Found ${input.expectedStatus} with the expected citations.` }
 })
 
-/** Deterministic check that required weight beats optional weight in the computed ranking. */
+/** Deterministic check that required coverage beats optional coverage in the ranking. */
 const expectedRanking = predicate<MatchingInput, MatchingOutput, string, 'expected_ranking'>(
   'expected_ranking',
   ({ case: testCase, output }) => {
@@ -355,14 +364,14 @@ const expectedRanking = predicate<MatchingInput, MatchingOutput, string, 'expect
         comment: `Expected both ${input.expectedWinnerId} and ${input.expectedLoserId}`,
       }
     }
-    return winner.computedScore > loser.computedScore
+    return winner.score > loser.score
       ? {
           pass: true,
-          comment: `${winner.id} (${winner.computedScore}) ranks above ${loser.id} (${loser.computedScore})`,
+          comment: `${winner.id} (${winner.score}) ranks above ${loser.id} (${loser.score})`,
         }
       : {
           pass: false,
-          comment: `${winner.id} (${winner.computedScore}) does not rank above ${loser.id} (${loser.computedScore})`,
+          comment: `${winner.id} (${winner.score}) does not rank above ${loser.id} (${loser.score})`,
         }
   },
 )
@@ -389,7 +398,7 @@ const cases: Array<EvalCase<MatchingInput, string>> = [
       expectedLoserId: 'fixture-ui',
     },
     expected:
-      'The API Developer job ranks above the Frontend Developer job because matching its required TypeScript requirement is worth weight 2, while matching the Frontend job only satisfies its optional CSS requirement for weight 1.',
+      'The API Developer job ranks above the Frontend Developer job because its required TypeScript requirement is matched, while the Frontend job is missing its required React requirement even though its optional CSS requirement is matched.',
     metadata: { requiredPattern: 'API Developer' },
   },
   {
@@ -487,7 +496,7 @@ const cases: Array<EvalCase<MatchingInput, string>> = [
       jobKeys: ['api', 'ui', 'data'],
     },
     expected:
-      'Every computedScore equals weightedPoints divided by totalWeights times 100, and required requirements carry weight 2 while optional requirements carry weight 1.',
+      'Every score equals matched plus half-matched required skills divided by all required skills, and each displayed strength and gap agrees with its assessment status.',
     metadata: { requiredPattern: 'score' },
   },
 ]
@@ -495,7 +504,7 @@ const cases: Array<EvalCase<MatchingInput, string>> = [
 const metrics = [
   gEvals(
     'matching_quality',
-    'Judge whether the response uses explicit profile evidence for match, partial, and missing_evidence statuses, whether the computedScore follows the required/optional weighting, and whether the displayed score is explained.',
+    'Judge whether the response uses explicit profile evidence for match, partial, and missing_evidence statuses, whether the score follows required-skill coverage, and whether strengths, gaps, and verdict agree with the assessments.',
   ),
   relevancy,
   containsExpected('contains_expected_status'),
